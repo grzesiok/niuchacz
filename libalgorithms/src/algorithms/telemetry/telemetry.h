@@ -5,18 +5,27 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* 
- * Opaque pointer definitions for core telemetry handles.
- * Internal structure details are entirely hidden inside telemetry.c.
+/*
+ * Public telemetry handles. The entry structure is defined here so consumers
+ * can allocate and manipulate metric storage directly without re-declaring it.
  */
 typedef struct telemetry_list_t telemetry_list_t;
-typedef struct telemetry_entry_t telemetry_entry_t;
 
-/* Supported metrics data accumulation behaviors */
 typedef enum {
-    TELEMETRY_TYPE_SUM  = 1, /* Aggregates metrics values sequentially */
-    TELEMETRY_TYPE_LAST = 2  /* Overwrites storage slots with the latest input value */
+    /* Monotonic additive metric: total processed items / total bytes / total errors. */
+    TELEMETRY_TYPE_COUNTER  = 1,
+
+    /* Current-state metric: active workers / current queue depth / live usage. */
+    TELEMETRY_TYPE_GAUGE    = 2,
+
+    /* Single-step counter: increments the value by exactly 1 per update. */
+    TELEMETRY_TYPE_INCREMENT = 3
 } telemetry_behavior_t;
+
+typedef struct telemetry_entry_t {
+    telemetry_behavior_t flags;
+    uint64_t value;
+} telemetry_entry_t;
 
 /* Blueprint structure used for safe, non-repetitive telemetry bulk array initializations */
 typedef struct {
@@ -28,7 +37,10 @@ typedef struct {
 /* Master Service Telemetry Manager Lifecycles (Returns 0 on success, -1 on error) */
 int telemetry_mgr_start(void);
 void telemetry_mgr_stop(void);
-int telemetry_mgr_dump(void);
+
+/* Live UNIX-socket snapshot exporter for telemetry metrics */
+int telemetry_start_socket(const char *sock_path);
+void telemetry_stop_socket(void);
 
 /* Isolated Metrics Lists Lifecycles */
 telemetry_list_t* telemetry_list_create(const char *list_name);

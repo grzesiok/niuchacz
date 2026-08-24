@@ -61,6 +61,29 @@ START_TEST(test_queue_oversized_payload)
 }
 END_TEST
 
+START_TEST(test_queue_stats_snapshot)
+{
+    queue_t *q = queue_create(1024);
+    ck_assert_ptr_nonnull(q);
+
+    ck_assert_int_eq(queue_producer_new(q), true);
+    ck_assert_int_eq(queue_consumer_new(q), true);
+
+    const char *msg = "status snapshot";
+    ck_assert_int_eq(queue_write(q, msg, strlen(msg) + 1, NULL), (int)(strlen(msg) + 1));
+
+    char *buffer = NULL;
+    int read_res = queue_read(q, (void **)&buffer, NULL);
+    ck_assert_int_eq(read_res, (int)(strlen(msg) + 1));
+    ck_assert_str_eq(buffer, msg);
+    free(buffer);
+
+    queue_consumer_free(q);
+    queue_producer_free(q);
+    queue_destroy(q);
+}
+END_TEST
+
 /* Test suite assembly using Check framework */
 Suite *queue_suite(void)
 {
@@ -73,6 +96,7 @@ Suite *queue_suite(void)
     tcase_add_test(tc_core, test_queue_lifecycle);
     tcase_add_test(tc_core, test_queue_simple_write_read);
     tcase_add_test(tc_core, test_queue_oversized_payload);
+    tcase_add_test(tc_core, test_queue_stats_snapshot);
     
     suite_add_tcase(s, tc_core);
 

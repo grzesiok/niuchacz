@@ -5,44 +5,142 @@
 #include <string.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <errno.h>
 
 struct telemetry_list_t {
     char *name;
     art_tree tree;
 };
 
-struct telemetry_entry_t {
-    telemetry_behavior_t flags;
-    uint64_t value; /* Handled via lock-free thread-safe atomic compiler built-ins */
-};
-
 typedef struct {
     dlist_t *manager_list;
+    int socket_fd;
+    char socket_path[256];
+    pthread_t socket_thread;
+    volatile int socket_running;
 } telemetry_mgr_t;
 
-static telemetry_mgr_t g_telemetry_mgr = { .manager_list = NULL };
+typedef struct {
+    char *buf;
+    size_t buf_size;
+    size_t *used;
+    int *first;
+} telemetry_emit_ctx_t;
+
+#define TELEMETRY_DEFAULT_SOCKET "/tmp/niuchacz-monitor.sock"
+
+static telemetry_mgr_t g_telemetry_mgr = { .manager_list = NULL, .socket_fd = -1, .socket_path = {0}, .socket_thread = 0, .socket_running = 0 };
 
 // ====================================================================
 // INTERNAL API: ITERATION TREE CALLBACKS AND HELPERS
 // ====================================================================
 
-static int i_telemetry_dump_callback(void *data, const unsigned char *key, uint32_t key_len, void *value) {
-    (void)data;
-    telemetry_entry_t *entry = (telemetry_entry_t*)value;
-    uint64_t current_val = __atomic_load_n(&entry->value, __ATOMIC_ACQUIRE);
-    
-    printf("[TELEMETRY_DUMP] Entry flags=%08x value=%20"PRIu64" name=%.*s\n", 
-           entry->flags, current_val, (int)key_len, key);
+static int i_telemetry_append_json_entry(char *buf, size_t buf_size, size_t *used, int *first,
+                                        const unsigned char *key, uint32_t key_len, uint64_t value)
+{
+    if (buf == NULL || used == NULL || first == NULL) return -1;
+    if (!*first) {
+        int written = snprintf(buf + *used, buf_size - *used, ", ");
+        if (written < 0 || (size_t)written >= buf_size - *used) return -1;
+        *used += (size_t)written;
+    }
+
+    int written = snprintf(buf + *used, buf_size - *used,
+                          "{\"key\": \"%.*s\", \"value\": %" PRIu64 "}",
+                          (int)key_len, key, value);
+    if (written < 0 || (size_t)written >= buf_size - *used) return -1;
+    *used += (size_t)written;
+    *first = 0;
     return 0;
 }
 
-static int i_telemetry_dump_list(const telemetry_list_t *list) {
-    if (list == NULL) return -1;
-    printf("[TELEMETRY_DUMP] List name=%s active_entries=%"PRIu64"\n", list->name, (uint64_t)art_size((art_tree*)&list->tree));
-    if (art_iter((art_tree*)&list->tree, i_telemetry_dump_callback, NULL) != 0) {
-        return -1;
+static int i_telemetry_emit_list_values(void *data, const unsigned char *key, uint32_t key_len, void *value)
+{
+    telemetry_emit_ctx_t *ctx = (telemetry_emit_ctx_t *)data;
+
+    telemetry_entry_t *entry = (telemetry_entry_t *)value;
+    if (entry == NULL) return 0;
+    return i_telemetry_append_json_entry(ctx->buf, ctx->buf_size, ctx->used, ctx->first,
+                                         key, key_len, telemetry_get_value(entry));
+}
+
+static void i_telemetry_emit_snapshot(char *out, size_t out_size)
+{
+    if (!g_telemetry_mgr.manager_list || out == NULL || out_size == 0) {
+        snprintf(out, out_size, "{\n  \"metrics\": []\n}\n");
+        return;
     }
-    return 0;
+
+    char tmp[4096];
+    size_t used = 0;
+    int wrote = 0;
+    dlist_query_t *pquery = (dlist_query_t*)tmp;
+    size_t required_size = sizeof(tmp);
+
+    if (!dlist_query(g_telemetry_mgr.manager_list, pquery, &required_size)) {
+        snprintf(out, out_size, "{\n  \"metrics\": []\n}\n");
+        return;
+    }
+
+    used += snprintf(out + used, out_size - used, "{\n  \"metrics\": [\n");
+    while (!dlist_query_is_end(pquery)) {
+        telemetry_list_t *list = (telemetry_list_t *)pquery->p_user_data;
+        if (list != NULL && list->name != NULL) {
+            char list_buf[2048];
+            size_t list_len = 0;
+            int first = 1;
+            telemetry_emit_ctx_t ctx = { list_buf, sizeof(list_buf), &list_len, &first };
+
+            list_len += snprintf(list_buf + list_len, sizeof(list_buf) - list_len,
+                                 "    {\"list\": \"%s\", \"entries\": [", list->name);
+
+            if (art_iter((art_tree*)&list->tree, i_telemetry_emit_list_values, &ctx) != 0) {
+                list_len += snprintf(list_buf + list_len, sizeof(list_buf) - list_len, "]}");
+                if (wrote++) { used += snprintf(out + used, out_size - used, ",\n"); }
+                used += snprintf(out + used, out_size - used, "%s", list_buf);
+                pquery = dlist_query_next(pquery);
+                continue;
+            }
+
+            list_len += snprintf(list_buf + list_len, sizeof(list_buf) - list_len, "]}");
+            if (wrote++) { used += snprintf(out + used, out_size - used, ",\n"); }
+            used += snprintf(out + used, out_size - used, "%s", list_buf);
+        }
+        pquery = dlist_query_next(pquery);
+    }
+    used += snprintf(out + used, out_size - used, "\n  ]\n}\n");
+}
+
+static void *i_telemetry_socket_thread(void *arg)
+{
+    (void)arg;
+    int client_fd;
+    char payload[4096];
+
+    while (g_telemetry_mgr.socket_running) {
+        if (g_telemetry_mgr.socket_fd < 0) {
+            usleep(200000);
+            continue;
+        }
+
+        client_fd = accept(g_telemetry_mgr.socket_fd, NULL, NULL);
+        if (client_fd < 0) {
+            if (errno == EINTR) continue;
+            usleep(200000);
+            continue;
+        }
+
+        i_telemetry_emit_snapshot(payload, sizeof(payload));
+        send(client_fd, payload, strlen(payload), 0);
+        shutdown(client_fd, SHUT_RDWR);
+        close(client_fd);
+    }
+
+    return NULL;
 }
 
 // ====================================================================
@@ -51,10 +149,15 @@ static int i_telemetry_dump_list(const telemetry_list_t *list) {
 
 int telemetry_mgr_start(void) {
     g_telemetry_mgr.manager_list = (dlist_t*)dlist_alloc();
-    return (g_telemetry_mgr.manager_list == NULL) ? -1 : 0;
+    if (g_telemetry_mgr.manager_list == NULL) {
+        return -1;
+    }
+
+    return telemetry_start_socket(TELEMETRY_DEFAULT_SOCKET);
 }
 
 void telemetry_mgr_stop(void) {
+    telemetry_stop_socket();
     if (g_telemetry_mgr.manager_list != NULL) {
         dlist_free_deleted_entries(g_telemetry_mgr.manager_list);
         dlist_free(g_telemetry_mgr.manager_list);
@@ -62,27 +165,61 @@ void telemetry_mgr_stop(void) {
     }
 }
 
-int telemetry_mgr_dump(void) {
-    char buff[4096];
-    dlist_query_t *pquery = (dlist_query_t*)buff;
-    size_t required_size = sizeof(buff);
+int telemetry_start_socket(const char *sock_path)
+{
+    if (!sock_path || sock_path[0] == '\0') return -1;
 
-    if (g_telemetry_mgr.manager_list == NULL) return -1;
-    
-    printf("[TELEMETRY] FRAMEWORK BULK DUMP START ...\n");
-    
-    if (!dlist_query(g_telemetry_mgr.manager_list, pquery, &required_size)) {
-        printf("[TELEMETRY] Dump warning: target lookup query buffer overflow constraints!\n");
+    if (g_telemetry_mgr.socket_running && g_telemetry_mgr.socket_path[0] != '\0' &&
+        strcmp(sock_path, g_telemetry_mgr.socket_path) == 0) {
+        return 0;
+    }
+
+    if (g_telemetry_mgr.socket_running) {
+        telemetry_stop_socket();
+    }
+
+    g_telemetry_mgr.socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (g_telemetry_mgr.socket_fd < 0) return -1;
+
+    unlink(sock_path);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
+
+    if (bind(g_telemetry_mgr.socket_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(g_telemetry_mgr.socket_fd);
+        g_telemetry_mgr.socket_fd = -1;
         return -1;
     }
-    
-    while (!dlist_query_is_end(pquery)) {
-        i_telemetry_dump_list((telemetry_list_t*)pquery->p_user_data);
-        pquery = dlist_query_next(pquery);
+
+    if (listen(g_telemetry_mgr.socket_fd, 8) < 0) {
+        close(g_telemetry_mgr.socket_fd);
+        g_telemetry_mgr.socket_fd = -1;
+        return -1;
     }
-    
-    printf("[TELEMETRY] FRAMEWORK BULK DUMP STOP ...\n");
-    return 0;
+
+    snprintf(g_telemetry_mgr.socket_path, sizeof(g_telemetry_mgr.socket_path), "%s", sock_path);
+    g_telemetry_mgr.socket_running = 1;
+    return pthread_create(&g_telemetry_mgr.socket_thread, NULL, i_telemetry_socket_thread, NULL) == 0 ? 0 : -1;
+}
+
+void telemetry_stop_socket(void)
+{
+    g_telemetry_mgr.socket_running = 0;
+    if (g_telemetry_mgr.socket_fd >= 0) {
+        shutdown(g_telemetry_mgr.socket_fd, SHUT_RDWR);
+        close(g_telemetry_mgr.socket_fd);
+        g_telemetry_mgr.socket_fd = -1;
+    }
+    if (g_telemetry_mgr.socket_path[0] != '\0') {
+        unlink(g_telemetry_mgr.socket_path);
+        g_telemetry_mgr.socket_path[0] = '\0';
+    }
+    if (g_telemetry_mgr.socket_thread) {
+        pthread_join(g_telemetry_mgr.socket_thread, NULL);
+        g_telemetry_mgr.socket_thread = 0;
+    }
 }
 
 // ====================================================================
@@ -158,9 +295,11 @@ uint64_t telemetry_update(telemetry_entry_t *entry, uint64_t value) {
     if (entry == NULL) return 0;
 
     switch (entry->flags) {
-        case TELEMETRY_TYPE_SUM:
+        case TELEMETRY_TYPE_COUNTER:
             return __atomic_add_fetch(&entry->value, value, __ATOMIC_RELEASE);
-        case TELEMETRY_TYPE_LAST:
+        case TELEMETRY_TYPE_INCREMENT:
+            return __atomic_add_fetch(&entry->value, 1ULL, __ATOMIC_RELEASE);
+        case TELEMETRY_TYPE_GAUGE:
             __atomic_store_n(&entry->value, value, __ATOMIC_RELEASE);
             return value;
     }

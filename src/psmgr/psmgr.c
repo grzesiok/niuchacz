@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <sys/wait.h>
 
+#include "algorithms/telemetry/telemetry.h"
 #include "psmgr.h"
 
 typedef struct {
@@ -25,10 +26,25 @@ typedef struct {
 
 static TrackedProcess_t *g_process_table = NULL;
 static int g_max_slots = 0;
-static int g_active_count = 0;
+
+static telemetry_list_t *g_psmgr_telemetry = NULL;
+static telemetry_entry_t g_psmgr_active_count;
+static telemetry_entry_t g_psmgr_total_spawned;
+static telemetry_entry_t g_psmgr_workers_count;
+
+static void i_psmgr_telemetry_init(void) {
+    if (g_psmgr_telemetry != NULL) return;
+    g_psmgr_telemetry = telemetry_list_create("psmgr.status");
+    if (g_psmgr_telemetry == NULL) return;
+
+    telemetry_alloc(g_psmgr_telemetry, "psmgr.active_count", TELEMETRY_TYPE_GAUGE, &g_psmgr_active_count);
+    telemetry_alloc(g_psmgr_telemetry, "psmgr.total_spawned", TELEMETRY_TYPE_COUNTER, &g_psmgr_total_spawned);
+    telemetry_alloc(g_psmgr_telemetry, "psmgr.workers_count", TELEMETRY_TYPE_GAUGE, &g_psmgr_workers_count);
+}
 
 int psmgr_init(int max_process_slots) {
     if (max_process_slots <= 0) return PSMGR_ERROR;
+    i_psmgr_telemetry_init();
     
     g_process_table = (TrackedProcess_t*)calloc(max_process_slots, sizeof(TrackedProcess_t));
     if (!g_process_table) {
@@ -37,7 +53,9 @@ int psmgr_init(int max_process_slots) {
     }
     
     g_max_slots = max_process_slots;
-    g_active_count = 0;
+    telemetry_update(&g_psmgr_active_count, 0);
+    telemetry_update(&g_psmgr_total_spawned, 0);
+    telemetry_update(&g_psmgr_workers_count, 0);
     return PSMGR_SUCCESS;
 }
 
@@ -98,7 +116,9 @@ pid_t psmgr_spawn_worker(const char *name, psmgr_worker_fn entry_point, void *ct
     strncpy(g_process_table[target_slot].name, name, sizeof(g_process_table[target_slot].name) - 1);
     g_process_table[target_slot].name[sizeof(g_process_table[target_slot].name) - 1] = '\0';
     
-    g_active_count++;
+    telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) + 1);
+    telemetry_update(&g_psmgr_total_spawned, 1);
+    telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
     printf("[PSMGR][MASTER] Successfully registered worker process '%s' under PID %d at registry slot %d.\n", name, pid, target_slot);
     
     return pid;
@@ -116,7 +136,8 @@ void psmgr_periodic_check(void) {
         if (res > 0) {
             /* Child changed layout state or died */
             g_process_table[i].is_active = false;
-            g_active_count--;
+            telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
+            telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
 
             if (WIFEXITED(status)) {
                 printf("[PSMGR][INFO] Worker '%s' (PID: %d) terminated normally with code %d.\n",
@@ -131,7 +152,8 @@ void psmgr_periodic_check(void) {
             } else {
                 /* System reaped the child elsewhere, clear slots safely */
                 g_process_table[i].is_active = false;
-                g_active_count--;
+                telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
+                telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
             }
         }
     }
@@ -141,9 +163,9 @@ void psmgr_stop_all_workers(void) {
     int i, loop_limit;
     int remaining_workers;
 
-    if (!g_process_table || g_active_count == 0) return;
+    if (!g_process_table || telemetry_get_value(&g_psmgr_active_count) == 0) return;
 
-    printf("[PSMGR] Commencing graceful shutdown sequence for %d active subprocesses...\n", g_active_count);
+    printf("[PSMGR] Commencing graceful shutdown sequence for %d active subprocesses...\n", (int)telemetry_get_value(&g_psmgr_active_count));
 
     /* Phase 1: Issue SIGTERM softly across all active targets */
     for (i = 0; i < g_max_slots; i++) {
@@ -154,7 +176,7 @@ void psmgr_stop_all_workers(void) {
     }
 
     /* Phase 2: Give workers up to 3 seconds total to handle internal pipelines and exit */
-    remaining_workers = g_active_count;
+    remaining_workers = (int)telemetry_get_value(&g_psmgr_active_count);
     for (loop_limit = 0; loop_limit < 30 && remaining_workers > 0; loop_limit++) {
         usleep(100000); /* Intercept changes every 100 milliseconds */
         
@@ -166,7 +188,8 @@ void psmgr_stop_all_workers(void) {
             if (res > 0 || (res == -1 && errno == ECHILD)) {
                 g_process_table[i].is_active = false;
                 remaining_workers--;
-                g_active_count--;
+                telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
+                telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
             }
         }
     }
@@ -181,7 +204,8 @@ void psmgr_stop_all_workers(void) {
             /* Clean up zombie processes instantly since SIGKILL cannot be blocked or handled */
             waitpid(g_process_table[i].pid, NULL, 0);
             g_process_table[i].is_active = false;
-            g_active_count--;
+            telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
+            telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
         }
     }
 
@@ -194,5 +218,7 @@ void psmgr_destroy(void) {
         g_process_table = NULL;
     }
     g_max_slots = 0;
-    g_active_count = 0;
+    telemetry_update(&g_psmgr_active_count, 0);
+    telemetry_update(&g_psmgr_workers_count, 0);
 }
+

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "algorithms/telemetry/telemetry.h"
 #include "workmgr.h"
 #include "psmgr/psmgr.h"
 
@@ -24,6 +25,21 @@ typedef struct ContextNode {
 } ContextNode_t;
 
 static ContextNode_t *g_context_list_head = NULL;
+
+static telemetry_list_t *g_workmgr_telemetry = NULL;
+static telemetry_entry_t g_workmgr_total_work_types;
+static telemetry_entry_t g_workmgr_active_workers;
+static telemetry_entry_t g_workmgr_total_spawned;
+
+static void i_workmgr_telemetry_init(void) {
+    if (g_workmgr_telemetry != NULL) return;
+    g_workmgr_telemetry = telemetry_list_create("workmgr.status");
+    if (g_workmgr_telemetry == NULL) return;
+
+    telemetry_alloc(g_workmgr_telemetry, "workmgr.total_work_types", TELEMETRY_TYPE_COUNTER, &g_workmgr_total_work_types);
+    telemetry_alloc(g_workmgr_telemetry, "workmgr.active_workers", TELEMETRY_TYPE_GAUGE, &g_workmgr_active_workers);
+    telemetry_alloc(g_workmgr_telemetry, "workmgr.total_spawned", TELEMETRY_TYPE_COUNTER, &g_workmgr_total_spawned);
+}
 
 /* 
  * Private wrapper function executed natively inside the forked child process context.
@@ -83,6 +99,10 @@ static void i_workmgr_execution_gate(void *raw_payload) {
 }
 
 int workmgr_init(void) {
+    i_workmgr_telemetry_init();
+    telemetry_update(&g_workmgr_total_work_types, 0);
+    telemetry_update(&g_workmgr_active_workers, 0);
+    telemetry_update(&g_workmgr_total_spawned, 0);
     g_context_list_head = NULL;
     return WORKMGR_SUCCESS;
 }
@@ -93,6 +113,8 @@ int workmgr_start_work(const WorkDescriptor_t *work_item, queue_t *pipeline, voi
 
     printf("[WORKMGR] Dispatching work type '%s' across %d execution nodes...\n", 
            work_item->work_type_name, instance_count);
+
+    telemetry_update(&g_workmgr_total_work_types, 1);
 
     for (i = 0; i < instance_count; i++) {
         /* Allocate a robust context tracking packet for each individual worker process instance */
@@ -128,6 +150,11 @@ int workmgr_start_work(const WorkDescriptor_t *work_item, queue_t *pipeline, voi
         
         /* The payload configuration block is now safely inherited by the child, master can release its temporary copy */
         free(payload); 
+
+        if (spawned_pid >= 0) {
+            telemetry_update(&g_workmgr_total_spawned, 1);
+            telemetry_update(&g_workmgr_active_workers, telemetry_get_value(&g_workmgr_active_workers) + 1);
+        }
 
         if (spawned_pid < 0) {
             fprintf(stderr, "[WORKMGR][ERROR] Failed to deploy instance %d of work layout '%s'.\n", i, work_item->work_type_name);

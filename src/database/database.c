@@ -164,12 +164,12 @@ int db_open(const char *p_shortname_8b, const char *filename, database_t **p_db)
 
     if (g_db_cfg.global_telemetry_ctx != NULL) {
         /* FIXED: Passed pointer references directly since memory addresses are now dynamic */
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec, TELEMETRY_TYPE_SUM, db->_statsEntry_DbExec);
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec_fail, TELEMETRY_TYPE_SUM, db->_statsEntry_DbExecFail);
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_prepare_time, TELEMETRY_TYPE_SUM, db->_statsEntry_DbPrepareTime);
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_bind_time, TELEMETRY_TYPE_SUM, db->_statsEntry_DbBindTime);
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec_time, TELEMETRY_TYPE_SUM, db->_statsEntry_DbExecTime);
-        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_finalize_time, TELEMETRY_TYPE_SUM, db->_statsEntry_DbFinalizeTime);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbExec);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec_fail, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbExecFail);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_prepare_time, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbPrepareTime);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_bind_time, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbBindTime);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_exec_time, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbExecTime);
+        telemetry_alloc(g_db_cfg.global_telemetry_ctx, k_stat_finalize_time, TELEMETRY_TYPE_COUNTER, db->_statsEntry_DbFinalizeTime);
     }
 
     int rc = sqlite3_open(db->_file_name, &db->_db);

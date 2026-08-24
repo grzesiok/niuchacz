@@ -23,6 +23,7 @@
 
 #include <stdint.h>
 
+#include "algorithms/telemetry/telemetry.h"
 #include "queue.h"
 
 /* Concrete implementation of the opaque structure definition */
@@ -39,15 +40,33 @@ struct queue_t
     int _consumers;
     int _producers;
     bool _isActive;
-
-    volatile size_t _stats_EntriesCurrent;
-    volatile size_t _stats_EntriesMax;
-    volatile size_t _stats_MemUsageCurrent;
-    volatile size_t _stats_MemUsageMax;
-    volatile size_t _stats_MemSizeCurrent;
-    volatile size_t _stats_MemSizeMin;
-    volatile size_t _stats_MemSizeMax;
 };
+
+static telemetry_list_t *g_queue_telemetry = NULL;
+static telemetry_entry_t g_queue_entries_current;
+static telemetry_entry_t g_queue_entries_max;
+static telemetry_entry_t g_queue_mem_usage_current;
+static telemetry_entry_t g_queue_mem_usage_max;
+static telemetry_entry_t g_queue_mem_size_bytes;
+static telemetry_entry_t g_queue_producers;
+static telemetry_entry_t g_queue_consumers;
+static telemetry_entry_t g_queue_active;
+
+static void i_queue_init_telemetry(void) {
+    if (g_queue_telemetry != NULL) return;
+
+    g_queue_telemetry = telemetry_list_create("queue.status");
+    if (g_queue_telemetry == NULL) return;
+
+    telemetry_alloc(g_queue_telemetry, "queue.entries_current", TELEMETRY_TYPE_GAUGE, &g_queue_entries_current);
+    telemetry_alloc(g_queue_telemetry, "queue.entries_max", TELEMETRY_TYPE_GAUGE, &g_queue_entries_max);
+    telemetry_alloc(g_queue_telemetry, "queue.mem_usage_current", TELEMETRY_TYPE_GAUGE, &g_queue_mem_usage_current);
+    telemetry_alloc(g_queue_telemetry, "queue.mem_usage_max", TELEMETRY_TYPE_GAUGE, &g_queue_mem_usage_max);
+    telemetry_alloc(g_queue_telemetry, "queue.mem_size_bytes", TELEMETRY_TYPE_GAUGE, &g_queue_mem_size_bytes);
+    telemetry_alloc(g_queue_telemetry, "queue.producers", TELEMETRY_TYPE_GAUGE, &g_queue_producers);
+    telemetry_alloc(g_queue_telemetry, "queue.consumers", TELEMETRY_TYPE_GAUGE, &g_queue_consumers);
+    telemetry_alloc(g_queue_telemetry, "queue.active", TELEMETRY_TYPE_GAUGE, &g_queue_active);
+}
 
 /* Calculation helper macro to allocate control layout alongside data buffer bounds */
 #define QUEUE_TOTAL_ALLOC_SIZE(size) (sizeof(struct queue_t) + (size))
@@ -130,9 +149,13 @@ queue_t *queue_create(size_t size)
 
     /* Set up baseline statistics and active tracking status flags */
     pqueue->_isActive = true;
-    pqueue->_stats_MemSizeCurrent = size;
-    pqueue->_stats_MemSizeMin = size;
-    pqueue->_stats_MemSizeMax = size;
+    i_queue_init_telemetry();
+    telemetry_update(&g_queue_mem_size_bytes, (uint64_t)size);
+    telemetry_update(&g_queue_entries_current, 0);
+    telemetry_update(&g_queue_entries_max, 0);
+    telemetry_update(&g_queue_mem_usage_current, 0);
+    telemetry_update(&g_queue_mem_usage_max, 0);
+    telemetry_update(&g_queue_active, 1);
 
     return pqueue;
 }
@@ -151,6 +174,8 @@ void queue_destroy(queue_t *pqueue)
     pthread_mutex_unlock(&pqueue->_writeMutex);
     pthread_mutex_unlock(&pqueue->_readMutex);
 
+    telemetry_update(&g_queue_active, 0);
+
     /* Clean up the underlying primitives */
     pthread_cond_destroy(&pqueue->_readCondVariable);
     pthread_cond_destroy(&pqueue->_writeCondVariable);
@@ -158,7 +183,7 @@ void queue_destroy(queue_t *pqueue)
     pthread_mutex_destroy(&pqueue->_writeMutex);
 
     /* Unmap the shared memory page block */
-    size_t total_bytes = QUEUE_TOTAL_ALLOC_SIZE(pqueue->_stats_MemSizeCurrent);
+    size_t total_bytes = QUEUE_TOTAL_ALLOC_SIZE((size_t)telemetry_get_value(&g_queue_mem_size_bytes));
     munmap((void *)pqueue, total_bytes);
 }
 
@@ -229,18 +254,29 @@ int queue_write(queue_t *pqueue, const void *pbuf, size_t nBytes, const struct t
                 pqueue->_tail = (char *)pqueue->_leftborder + (nBytes - bytes_to_right);
             }
 
-            /* Update stats */
-            pqueue->_stats_EntriesCurrent++;
-            if (pqueue->_stats_EntriesCurrent > pqueue->_stats_EntriesMax)
+            /* Update telemetry-backed stats */
             {
-                pqueue->_stats_EntriesMax = pqueue->_stats_EntriesCurrent;
-            }
-            pqueue->_stats_MemUsageCurrent += needed;
-            if (pqueue->_stats_MemUsageCurrent > pqueue->_stats_MemUsageMax)
-            {
-                pqueue->_stats_MemUsageMax = pqueue->_stats_MemUsageCurrent;
+                uint64_t curr_entries = telemetry_get_value(&g_queue_entries_current);
+                uint64_t max_entries = telemetry_get_value(&g_queue_entries_max);
+                uint64_t curr_usage = telemetry_get_value(&g_queue_mem_usage_current);
+                uint64_t max_usage = telemetry_get_value(&g_queue_mem_usage_max);
+
+                curr_entries++;
+                telemetry_update(&g_queue_entries_current, curr_entries);
+                if (curr_entries > max_entries) {
+                    telemetry_update(&g_queue_entries_max, curr_entries);
+                }
+
+                curr_usage += needed;
+                telemetry_update(&g_queue_mem_usage_current, curr_usage);
+                if (curr_usage > max_usage) {
+                    telemetry_update(&g_queue_mem_usage_max, curr_usage);
+                }
             }
 
+            telemetry_update(&g_queue_producers, (uint64_t)pqueue->_producers);
+            telemetry_update(&g_queue_consumers, (uint64_t)pqueue->_consumers);
+            telemetry_update(&g_queue_active, (uint64_t)(pqueue->_isActive ? 1 : 0));
             pthread_cond_signal(&pqueue->_readCondVariable);
             pthread_mutex_unlock(&pqueue->_writeMutex);
             return (int)nBytes;
@@ -268,6 +304,7 @@ bool queue_consumer_new(queue_t *pqueue)
         return false;
     pthread_mutex_lock(&pqueue->_readMutex);
     pqueue->_consumers++;
+    telemetry_update(&g_queue_consumers, (uint64_t)pqueue->_consumers);
     pthread_mutex_unlock(&pqueue->_readMutex);
     return true;
 }
@@ -279,6 +316,7 @@ void queue_consumer_free(queue_t *pqueue)
     pthread_mutex_lock(&pqueue->_readMutex);
     if (pqueue->_consumers > 0)
         pqueue->_consumers--;
+    telemetry_update(&g_queue_consumers, (uint64_t)pqueue->_consumers);
     pthread_mutex_unlock(&pqueue->_readMutex);
 }
 
@@ -288,6 +326,7 @@ bool queue_producer_new(queue_t *pqueue)
         return false;
     pthread_mutex_lock(&pqueue->_writeMutex);
     pqueue->_producers++;
+    telemetry_update(&g_queue_producers, (uint64_t)pqueue->_producers);
     pthread_mutex_unlock(&pqueue->_writeMutex);
     return true;
 }
@@ -299,6 +338,7 @@ void queue_producer_free(queue_t *pqueue)
     pthread_mutex_lock(&pqueue->_writeMutex);
     if (pqueue->_producers > 0)
         pqueue->_producers--;
+    telemetry_update(&g_queue_producers, (uint64_t)pqueue->_producers);
     pthread_mutex_unlock(&pqueue->_writeMutex);
 }
 
@@ -368,11 +408,24 @@ int queue_read(queue_t *pqueue, void **pbuf, const struct timespec *timeout)
                 }
                 pqueue->_head = new_head;
 
-                /* update stats */
-                if (pqueue->_stats_EntriesCurrent > 0) pqueue->_stats_EntriesCurrent--;
-                if (pqueue->_stats_MemUsageCurrent >= (advance)) pqueue->_stats_MemUsageCurrent -= (advance);
-                else pqueue->_stats_MemUsageCurrent = 0;
+                /* update telemetry-backed stats */
+                {
+                    uint64_t curr_entries = telemetry_get_value(&g_queue_entries_current);
+                    uint64_t curr_usage = telemetry_get_value(&g_queue_mem_usage_current);
 
+                    if (curr_entries > 0) {
+                        telemetry_update(&g_queue_entries_current, curr_entries - 1);
+                    }
+                    if (curr_usage >= advance) {
+                        telemetry_update(&g_queue_mem_usage_current, curr_usage - advance);
+                    } else {
+                        telemetry_update(&g_queue_mem_usage_current, 0);
+                    }
+                }
+
+                telemetry_update(&g_queue_producers, (uint64_t)pqueue->_producers);
+                telemetry_update(&g_queue_consumers, (uint64_t)pqueue->_consumers);
+                telemetry_update(&g_queue_active, (uint64_t)(pqueue->_isActive ? 1 : 0));
                 pthread_cond_signal(&pqueue->_writeCondVariable);
                 pthread_mutex_unlock(&pqueue->_readMutex);
                 *pbuf = payload;
