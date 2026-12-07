@@ -22,12 +22,31 @@ bin_PROGRAMS = niuchacz.out
 # Source definitions for the main application binary service deployment assets
 niuchacz_out_SOURCES = \
     src/workmgr/workmgr.c \
+    src/workmgr/work/no_op.c \
     src/psmgr/psmgr.c \
     src/database/database.c \
     src/main.c
 
 /* FIXED: Replaced raw variables duplicate references to clear native tracking maps variables */
 niuchacz_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS)
+
+# ====================================================================
+# TOP-LEVEL UNIT TESTING INTEGRATION
+# ====================================================================
+TESTS = test_psmgr.out test_workmgr.out test_no_op.out
+check_PROGRAMS = test_psmgr.out test_workmgr.out test_no_op.out
+
+test_psmgr_out_SOURCES = src/tests/test_psmgr.c src/psmgr/psmgr.c
+test_psmgr_out_CFLAGS = $(AM_CFLAGS) $(CHECK_CFLAGS)
+test_psmgr_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS) $(CHECK_LIBS)
+
+test_workmgr_out_SOURCES = src/tests/test_workmgr.c src/workmgr/workmgr.c src/psmgr/psmgr.c
+test_workmgr_out_CFLAGS = $(AM_CFLAGS) $(CHECK_CFLAGS)
+test_workmgr_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS) $(CHECK_LIBS)
+
+test_no_op_out_SOURCES = src/tests/test_no_op.c src/workmgr/work/no_op.c
+test_no_op_out_CFLAGS = $(AM_CFLAGS) $(CHECK_CFLAGS)
+test_no_op_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS) $(CHECK_LIBS)
 
 # ====================================================================
 # SQLITE EMBEDDED SANDBOX AUTOMATED COMPILATION INTRINSICS

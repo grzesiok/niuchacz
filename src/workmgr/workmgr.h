@@ -38,18 +38,22 @@ typedef struct {
     void *custom_config;
 } WorkContext_t;
 
-int workmgr_init(void);
+int workmgr_init(size_t ring_buffer_bytes, int min_count, int max_count);
 
 /* Register a named command that consumers can dispatch. */
 int workmgr_register_work(const WorkDescriptor_t *work);
 
-/* Create a fixed pool of generic consumers. count must fit [min, max]. */
-int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count);
+/* Start the configured minimum pool of generic consumers. */
+int workmgr_start_consumers(void);
+
+/* Reap workers and update process health state. */
+void workmgr_periodic_check(void);
 
 /* Enqueue a command for consumption. The payload is copied into the queue. */
-int workmgr_enqueue_work(queue_t *pipeline, const char *work_type_name,
+int workmgr_enqueue_work(const char *work_type_name,
                          const void *payload, size_t payload_size);
 
+/* Stop all workers and release the work manager, queue, and process supervisor. */
 void workmgr_destroy(void);
 
 #endif /* WORKMGR_H */

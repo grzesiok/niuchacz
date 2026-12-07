@@ -13,8 +13,10 @@
 #include <unistd.h>
 
 #include "algorithms/telemetry/telemetry.h"
+#include "algorithms/queue/queue.h"
 #include "workmgr.h"
 #include "psmgr/psmgr.h"
+#include "workmgr/work/no_op.h"
 
 #define WORKMGR_MAX_REGISTERED_WORKS 64
 
@@ -24,6 +26,7 @@ typedef struct ContextNode {
 } ContextNode_t;
 
 static ContextNode_t *g_context_list_head = NULL;
+static queue_t *g_pipeline = NULL;
 static WorkDescriptor_t g_work_registry[WORKMGR_MAX_REGISTERED_WORKS];
 static size_t g_registered_work_count = 0;
 static int g_min_consumers = 0;
@@ -117,7 +120,10 @@ static void i_workmgr_consumer_gate(void *raw_payload) {
     i_workmgr_consumer_teardown(payload->work_ctx);
 }
 
-int workmgr_init(void) {
+int workmgr_init(size_t ring_buffer_bytes, int min_count, int max_count) {
+    if (ring_buffer_bytes == 0 || min_count <= 0 || max_count <= 0 || min_count > max_count)
+        return WORKMGR_ERROR;
+
     i_workmgr_telemetry_init();
     telemetry_update(&g_workmgr_total_work_types, 0);
     telemetry_update(&g_workmgr_active_workers, 0);
@@ -125,10 +131,37 @@ int workmgr_init(void) {
 
     g_context_list_head = NULL;
     g_registered_work_count = 0;
-    g_min_consumers = 0;
-    g_max_consumers = 0;
+    g_min_consumers = min_count;
+    g_max_consumers = max_count;
     g_active_consumers = 0;
+    g_pipeline = NULL;
     memset(g_work_registry, 0, sizeof(g_work_registry));
+
+    if (psmgr_init(32) != PSMGR_SUCCESS)
+        return WORKMGR_ERROR;
+
+    g_pipeline = queue_create(ring_buffer_bytes);
+    if (!g_pipeline) {
+        psmgr_destroy();
+        return WORKMGR_ERROR;
+    }
+
+    /* Register the built-in NO_OP work */
+    if (workmgr_register_work(&no_op_work) != WORKMGR_SUCCESS) {
+        queue_destroy(g_pipeline);
+        g_pipeline = NULL;
+        psmgr_destroy();
+        return WORKMGR_ERROR;
+    }
+
+    if (workmgr_start_consumers() != WORKMGR_SUCCESS) {
+        queue_destroy(g_pipeline);
+        g_pipeline = NULL;
+        psmgr_stop_all_workers();
+        psmgr_destroy();
+        return WORKMGR_ERROR;
+    }
+
     return WORKMGR_SUCCESS;
 }
 
@@ -147,14 +180,11 @@ int workmgr_register_work(const WorkDescriptor_t *work) {
     return WORKMGR_SUCCESS;
 }
 
-int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count) {
-    if (!pipeline || min_count <= 0 || max_count <= 0 || min_count > max_count)
+int workmgr_start_consumers(void) {
+    if (!g_pipeline)
         return WORKMGR_ERROR;
 
-    g_min_consumers = min_count;
-    g_max_consumers = max_count;
-
-    for (int i = 0; i < min_count; i++) {
+    for (int i = 0; i < g_min_consumers; i++) {
         WorkContext_t *ctx = (WorkContext_t *)calloc(1, sizeof(*ctx));
         ConsumerExecutionPayload_t *payload = (ConsumerExecutionPayload_t *)malloc(sizeof(*payload));
         if (!ctx || !payload) {
@@ -163,7 +193,7 @@ int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count) {
             return WORKMGR_ERROR;
         }
 
-        ctx->pipeline = pipeline;
+        ctx->pipeline = g_pipeline;
         ctx->custom_config = NULL;
         payload->work_ctx = ctx;
 
@@ -191,9 +221,9 @@ int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count) {
     return WORKMGR_SUCCESS;
 }
 
-int workmgr_enqueue_work(queue_t *pipeline, const char *work_type_name,
+int workmgr_enqueue_work(const char *work_type_name,
                          const void *payload, size_t payload_size) {
-    if (!pipeline || !work_type_name || work_type_name[0] == '\0')
+    if (!g_pipeline || !work_type_name || work_type_name[0] == '\0')
         return WORKMGR_ERROR;
 
     if (i_workmgr_find_work(work_type_name) == NULL)
@@ -226,13 +256,25 @@ int workmgr_enqueue_work(queue_t *pipeline, const char *work_type_name,
     if (payload_size > 0)
         memcpy((unsigned char *)entry + sizeof(header), payload, payload_size);
 
-    int written = queue_write(pipeline, entry, entry_size, NULL);
+    int written = queue_write(g_pipeline, entry, entry_size, NULL);
     free(entry);
 
     return written == (int)entry_size ? WORKMGR_SUCCESS : written;
 }
 
+void workmgr_periodic_check(void) {
+    psmgr_periodic_check();
+}
+
 void workmgr_destroy(void) {
+    psmgr_stop_all_workers();
+    psmgr_destroy();
+
+    if (g_pipeline) {
+        queue_destroy(g_pipeline);
+        g_pipeline = NULL;
+    }
+
     ContextNode_t *current = g_context_list_head;
     while (current != NULL) {
         ContextNode_t *next_node = current->next;

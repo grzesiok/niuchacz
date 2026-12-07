@@ -18,9 +18,7 @@
 #include <ctype.h>
 
 /* Modular project architecture headers */
-#include "psmgr/psmgr.h"
 #include "workmgr/workmgr.h"
-#include "algorithms/queue/queue.h"
 #include "algorithms/telemetry/telemetry.h"
 #include "algorithms/sizeparse.h"
 
@@ -33,18 +31,6 @@ static void i_main_signal_handler(int signo) {
     g_service_active = 0;
 }
 
-/* Initial command processor. Additional work implementations can be registered here. */
-static int i_main_noop_work(const void *payload, size_t payload_size) {
-    (void)payload;
-    (void)payload_size;
-    return 0;
-}
-
-static WorkDescriptor_t noop_work = {
-    .work_type_name = "NO_OP",
-    .work_process = i_main_noop_work
-};
-
 int main(int argc, char *argv[]) {
     /* 
      * FIX 1: Disable output stream buffering entirely for stdout.
@@ -54,7 +40,6 @@ int main(int argc, char *argv[]) {
     setvbuf(stdout, NULL, _IONBF, 0);
 
     config_t cfg;
-    queue_t *shared_pipeline = NULL;
     
     /* Required worker limits loaded from configuration */
     int min_workers = 0;
@@ -102,34 +87,9 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
-    /* 2. Start global shared utility blocks (Telemetry, etc.) */
-    if (telemetry_mgr_start() != 0) {
-        fprintf(stderr, "FATAL: Critical system initialization failure on telemetry setups.\n");
-        config_destroy(&cfg);
-        return EXIT_FAILURE;
-    }
-
-    /* 3. Initialize low-level sub-systems (Process Manager and Work Manager) */
-    if (psmgr_init(32) != 0 || workmgr_init() != 0) {
-        fprintf(stderr, "FATAL: Core tracking engine layout allocation failed.\n");
-        goto __service_shutdown;
-    }
-
-    /* 
-     * FIX 3: Initialize the shared queue BEFORE spawning worker processes.
-     * The allocated memory region maps behind MAP_SHARED inside queue_create(),
-     * allowing transparent inherited access across following process forks.
-     */
-    /* Ring buffer size (bytes) can be configured in niuchacz.conf.
-     * Supported keys (checked in order):
-     * - niuchacz.ring_buffer (string with units, e.g. "512MB", "1G")
-     * - niuchacz.ring_buffer_bytes (integer bytes)
-     * - niuchacz.ring_buffer_mb (integer megabytes)
-     */
-
-    const size_t DEFAULT_RING = 512ULL * 1024ULL * 1024ULL; /* 512MB */
-    const size_t MIN_RING = 1ULL * 1024ULL * 1024ULL; /* 1MB */
-    const size_t MAX_RING = 4ULL * 1024ULL * 1024ULL * 1024ULL; /* 4GB */
+    const size_t DEFAULT_RING = 512ULL * 1024ULL * 1024ULL;
+    const size_t MIN_RING = 1ULL * 1024ULL * 1024ULL;
+    const size_t MAX_RING = 4ULL * 1024ULL * 1024ULL * 1024ULL;
 
     size_t ring_buffer_bytes = DEFAULT_RING;
     const char *ring_str = NULL;
@@ -146,43 +106,30 @@ int main(int argc, char *argv[]) {
         ring_buffer_bytes = (size_t)tmp_int * 1024ULL * 1024ULL;
     }
 
-    if (ring_buffer_bytes < MIN_RING) {
-        fprintf(stderr, "[MAIN][WARN] ring_buffer size too small (%zu), raising to %zu\n", ring_buffer_bytes, MIN_RING);
-        ring_buffer_bytes = MIN_RING;
-    }
-    if (ring_buffer_bytes > MAX_RING) {
-        fprintf(stderr, "[MAIN][WARN] ring_buffer size too large (%zu), capping to %zu\n", ring_buffer_bytes, MAX_RING);
-        ring_buffer_bytes = MAX_RING;
-    }
+    if (ring_buffer_bytes < MIN_RING) ring_buffer_bytes = MIN_RING;
+    if (ring_buffer_bytes > MAX_RING) ring_buffer_bytes = MAX_RING;
 
     printf("[MAIN] Using ring buffer size: %zu bytes\n", ring_buffer_bytes);
-    shared_pipeline = queue_create(ring_buffer_bytes);
-    if (shared_pipeline == NULL) {
-        fprintf(stderr, "FATAL: Core process-shared ring buffer allocation failure.\n");
-        goto __service_shutdown;
+
+    /* 2. Start global shared utility blocks (Telemetry, etc.) */
+    if (telemetry_mgr_start() != 0) {
+        fprintf(stderr, "FATAL: Critical system initialization failure on telemetry setups.\n");
+        config_destroy(&cfg);
+        return EXIT_FAILURE;
     }
 
-    /* Register command processors and start the configured generic consumer pool. */
-    if (workmgr_register_work(&noop_work) != WORKMGR_SUCCESS) {
-        fprintf(stderr, "FATAL: Unable to register command '%s'.\n", noop_work.work_type_name);
+    /* 3. Initialize low-level sub-systems (Process Manager and Work Manager) */
+    /* Ring buffer and process supervisor are owned and initialized by workmgr. */
+    if (workmgr_init(ring_buffer_bytes, min_workers, max_workers) != WORKMGR_SUCCESS) {
+        fprintf(stderr, "FATAL: Core work manager initialization failed.\n");
         goto __service_shutdown;
     }
-
-    if (workmgr_start_consumers(shared_pipeline, min_workers, max_workers) != WORKMGR_SUCCESS) {
-        fprintf(stderr, "FATAL: Unable to start queue consumer workers.\n");
-        goto __service_shutdown;
-    }
-
-    /* Demonstrate command framing now that consumers are running. */
-    workmgr_enqueue_work(shared_pipeline, "NO_OP", NULL, 0);
 
     /* 6. Core service monitoring run loop */
     printf("[MAIN] Service loop transition into active running state finalized successfully.\n");
     
     while (g_service_active) {
-        /* Non-blocking background health check checks for crashed child PIDs and reaps zombies */
-        psmgr_periodic_check();
-        
+        workmgr_periodic_check();
         /* Yield thread context safely to reduce processor spin loads */
         usleep(250000); 
     }
@@ -191,15 +138,8 @@ int main(int argc, char *argv[]) {
     printf("[MAIN] Shutdown signal received. Commencing orderly execution termination...\n");
 
 __service_shutdown:
-    /* Orderly worker cleanup via escalative timed signaling routines (SIGTERM -> SIGKILL) */
-    psmgr_stop_all_workers();
-    
-    /* Safely clear shared ring memory configurations */
-    if (shared_pipeline) {
-        printf("[MAIN] Reclaiming shared memory queue resources...\n");
-        queue_destroy(shared_pipeline);
-    }
-    
+    /* Work manager owns process supervision and shared ring-buffer cleanup. */
+
     /* Free local component infrastructure assets */
     workmgr_destroy();
     telemetry_mgr_stop();

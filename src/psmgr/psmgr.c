@@ -7,12 +7,13 @@
 #define _GNU_SOURCE
 #endif
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
-#include <errno.h>
 #include <sys/wait.h>
 
 #include "algorithms/telemetry/telemetry.h"
@@ -75,8 +76,12 @@ pid_t psmgr_spawn_worker(const char *name, psmgr_worker_fn entry_point, void *ct
     }
 
     if (target_slot == -1) {
-        fprintf(stderr, "[PSMGR][ERROR] Process tracking table limit exhausted (%d slots).\n", g_max_slots);
-        return PSMGR_ERR_FULL;
+        int old_capacity = g_max_slots;
+        if (i_psmgr_expand_process_table() != PSMGR_SUCCESS) {
+            fprintf(stderr, "[PSMGR][ERROR] Failed to expand process tracking table.\n");
+            return PSMGR_ERROR;
+        }
+        target_slot = old_capacity;
     }
 
     pid = fork();
@@ -210,6 +215,26 @@ void psmgr_stop_all_workers(void) {
     }
 
     printf("[PSMGR] All registered sub-processes cleared successfully.\n");
+}
+
+static int i_psmgr_expand_process_table(void) {
+    size_t old_capacity = (size_t)g_max_slots;
+    if (old_capacity == 0 || old_capacity > (size_t)INT_MAX / 2)
+        return PSMGR_ERROR;
+
+    size_t new_capacity = old_capacity * 2;
+    TrackedProcess_t *expanded = (TrackedProcess_t *)realloc(
+        g_process_table, new_capacity * sizeof(TrackedProcess_t));
+    if (!expanded)
+        return PSMGR_ERROR;
+
+    g_process_table = expanded;
+    memset(&g_process_table[old_capacity], 0,
+           (new_capacity - old_capacity) * sizeof(TrackedProcess_t));
+    g_max_slots = (int)new_capacity;
+
+    fprintf(stderr, "[PSMGR][INFO] Process tracking table expanded to %zu slots.\n", new_capacity);
+    return PSMGR_SUCCESS;
 }
 
 void psmgr_destroy(void) {
