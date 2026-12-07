@@ -185,6 +185,8 @@ int db_open(const char *p_shortname_8b, const char *filename, database_t **p_db)
      * non-fatal for compatibility, but best-effort is applied. */
     sqlite3_busy_timeout(db->_db, 5000); /* 5 seconds */
     sqlite3_exec(db->_db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
+    /* Enable foreign key enforcement by default for referential integrity */
+    sqlite3_exec(db->_db, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
 
     db->_state = DB_STATE_OPEN;
     *p_db = db;

@@ -153,10 +153,12 @@ int telemetry_mgr_start(void) {
         return -1;
     }
 
+    fprintf(stderr, "[TELEMETRY] telemetry_mgr_start: initializing manager, socket=%s\n", TELEMETRY_DEFAULT_SOCKET);
     return telemetry_start_socket(TELEMETRY_DEFAULT_SOCKET);
 }
 
 void telemetry_mgr_stop(void) {
+    fprintf(stderr, "[TELEMETRY] telemetry_mgr_stop: shutting down manager\n");
     telemetry_stop_socket();
     if (g_telemetry_mgr.manager_list != NULL) {
         dlist_free_deleted_entries(g_telemetry_mgr.manager_list);
@@ -179,7 +181,10 @@ int telemetry_start_socket(const char *sock_path)
     }
 
     g_telemetry_mgr.socket_fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (g_telemetry_mgr.socket_fd < 0) return -1;
+    if (g_telemetry_mgr.socket_fd < 0) {
+        fprintf(stderr, "[TELEMETRY] telemetry_start_socket: socket() failed: %s\n", strerror(errno));
+        return -1;
+    }
 
     unlink(sock_path);
     struct sockaddr_un addr;
@@ -188,12 +193,14 @@ int telemetry_start_socket(const char *sock_path)
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
 
     if (bind(g_telemetry_mgr.socket_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        fprintf(stderr, "[TELEMETRY] telemetry_start_socket: bind(%s) failed: %s\n", sock_path, strerror(errno));
         close(g_telemetry_mgr.socket_fd);
         g_telemetry_mgr.socket_fd = -1;
         return -1;
     }
 
     if (listen(g_telemetry_mgr.socket_fd, 8) < 0) {
+        fprintf(stderr, "[TELEMETRY] telemetry_start_socket: listen() failed: %s\n", strerror(errno));
         close(g_telemetry_mgr.socket_fd);
         g_telemetry_mgr.socket_fd = -1;
         return -1;
@@ -201,6 +208,7 @@ int telemetry_start_socket(const char *sock_path)
 
     snprintf(g_telemetry_mgr.socket_path, sizeof(g_telemetry_mgr.socket_path), "%s", sock_path);
     g_telemetry_mgr.socket_running = 1;
+    fprintf(stderr, "[TELEMETRY] telemetry_start_socket: listening on %s (fd=%d)\n", g_telemetry_mgr.socket_path, g_telemetry_mgr.socket_fd);
     return pthread_create(&g_telemetry_mgr.socket_thread, NULL, i_telemetry_socket_thread, NULL) == 0 ? 0 : -1;
 }
 
@@ -208,12 +216,17 @@ void telemetry_stop_socket(void)
 {
     g_telemetry_mgr.socket_running = 0;
     if (g_telemetry_mgr.socket_fd >= 0) {
+        fprintf(stderr, "[TELEMETRY] telemetry_stop_socket: closing socket fd=%d\n", g_telemetry_mgr.socket_fd);
         shutdown(g_telemetry_mgr.socket_fd, SHUT_RDWR);
         close(g_telemetry_mgr.socket_fd);
         g_telemetry_mgr.socket_fd = -1;
     }
     if (g_telemetry_mgr.socket_path[0] != '\0') {
-        unlink(g_telemetry_mgr.socket_path);
+        if (unlink(g_telemetry_mgr.socket_path) != 0) {
+            fprintf(stderr, "[TELEMETRY] telemetry_stop_socket: unlink(%s) failed: %s\n", g_telemetry_mgr.socket_path, strerror(errno));
+        } else {
+            fprintf(stderr, "[TELEMETRY] telemetry_stop_socket: removed socket file %s\n", g_telemetry_mgr.socket_path);
+        }
         g_telemetry_mgr.socket_path[0] = '\0';
     }
     if (g_telemetry_mgr.socket_thread) {
