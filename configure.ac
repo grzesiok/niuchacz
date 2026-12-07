@@ -1,7 +1,8 @@
 # ====================================================================
 # 1. Project Initialization and Build Tools
 # ====================================================================
-AC_INIT([niuchacz], [1.0], [gregorkmail@gmail.com])
+m4_define([NIUCHACZ_VERSION], m4_esyscmd_s([tr -d '\n' < VERSION]))
+AC_INIT([niuchacz], [NIUCHACZ_VERSION], [gregorkmail@gmail.com])
 AM_INIT_AUTOMAKE([foreign subdir-objects])
 
 # Tell Libtool/Autoconf where to look for local custom M4 macros

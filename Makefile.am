@@ -24,8 +24,6 @@ niuchacz_out_SOURCES = \
     src/workmgr/workmgr.c \
     src/psmgr/psmgr.c \
     src/database/database.c \
-    src/workmgr/work/pcap_producer.c \
-    src/workmgr/work/sqlite_consumer.c \
     src/main.c
 
 /* FIXED: Replaced raw variables duplicate references to clear native tracking maps variables */
@@ -67,10 +65,23 @@ systemd_DATA = sys/etc/systemd/system/niuchacz.service
 
 # 3. Explicitly include non-code file structures assets into the distribution tarball (make dist)
 EXTRA_DIST = \
+    VERSION \
+    scripts/release.sh \
+    scripts/version.sh \
     sys/etc/niuchacz/niuchacz.conf \
     sys/etc/systemd/system/niuchacz.service
 
-# 4. Hook post-install scripts to ensure state folders exist and manage systemd lifecycle safely
+# 4. Default builds use snapshot versioning; releases use SemVer bumping
+.PHONY: release
+all-local:
+	@BUILD_VERSION="$$(./scripts/version.sh)"; \
+	echo "BUILD_VERSION=$$BUILD_VERSION"; \
+	echo "$$BUILD_VERSION" > .build-version
+
+release:
+	./scripts/release.sh
+
+# 5. Hook post-install scripts to ensure state folders exist and manage systemd lifecycle safely
 install-data-hook:
 	$(MKDIR_P) $(DESTDIR)$(localstatedir)/lib/niuchacz
 	chmod 750 $(DESTDIR)$(localstatedir)/lib/niuchacz

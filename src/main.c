@@ -24,10 +24,6 @@
 #include "algorithms/telemetry/telemetry.h"
 #include "algorithms/sizeparse.h"
 
-/* Reference to external functional Work definitions implemented across project modules */
-extern WorkDescriptor_t pcap_producer_work;
-extern WorkDescriptor_t sqlite_consumer_work;
-
 /* Global atomic indicator tracking the primary daemon run loop lifecycle */
 static volatile sig_atomic_t g_service_active = 1;
 
@@ -36,6 +32,18 @@ static void i_main_signal_handler(int signo) {
     (void)signo;
     g_service_active = 0;
 }
+
+/* Initial command processor. Additional work implementations can be registered here. */
+static int i_main_noop_work(const void *payload, size_t payload_size) {
+    (void)payload;
+    (void)payload_size;
+    return 0;
+}
+
+static WorkDescriptor_t noop_work = {
+    .work_type_name = "NO_OP",
+    .work_process = i_main_noop_work
+};
 
 int main(int argc, char *argv[]) {
     /* 
@@ -48,10 +56,9 @@ int main(int argc, char *argv[]) {
     config_t cfg;
     queue_t *shared_pipeline = NULL;
     
-    /* Configurable variables holding baseline worker limits */
-    int min_workers = 2;
-    int max_workers = 4;
-    int target_consumers_count = 2;
+    /* Required worker limits loaded from configuration */
+    int min_workers = 0;
+    int max_workers = 0;
     
     if (argc < 2) {
         fprintf(stderr, "FATAL: Configuration file argument path missing (argv).\n");
@@ -78,18 +85,21 @@ int main(int argc, char *argv[]) {
 
     /* 1. Read layout properties from configuration */
     if (config_lookup_int(&cfg, "WORKERS.min_count", &min_workers) == CONFIG_FALSE) {
-        min_workers = 2;
+        fprintf(stderr, "FATAL: Required configuration WORKERS.min_count is missing.\n");
+        config_destroy(&cfg);
+        return EXIT_FAILURE;
     }
     if (config_lookup_int(&cfg, "WORKERS.max_count", &max_workers) == CONFIG_FALSE) {
-        max_workers = 4;
+        fprintf(stderr, "FATAL: Required configuration WORKERS.max_count is missing.\n");
+        config_destroy(&cfg);
+        return EXIT_FAILURE;
     }
 
     if (min_workers <= 0 || max_workers <= 0 || min_workers > max_workers) {
-        fprintf(stderr, "WARNING: Configured WORKERS layout parameters are invalid (min:%d, max:%d). Using safe defaults (2).\n", 
+        fprintf(stderr, "FATAL: Invalid WORKERS layout parameters (min:%d, max:%d).\n",
                 min_workers, max_workers);
-        target_consumers_count = 2;
-    } else {
-        target_consumers_count = min_workers;
+        config_destroy(&cfg);
+        return EXIT_FAILURE;
     }
 
     /* 2. Start global shared utility blocks (Telemetry, etc.) */
@@ -152,39 +162,19 @@ int main(int argc, char *argv[]) {
         goto __service_shutdown;
     }
 
-    /* 4/5. Dispatch all configured works from the `works` section. */
-    WorkDescriptor_t *registry[] = { &sqlite_consumer_work, &pcap_producer_work, NULL };
-    for (int r = 0; registry[r] != NULL; r++) {
-        WorkDescriptor_t *desc = registry[r];
-        if (!desc || !desc->config_name) continue;
-
-        char path[128];
-        snprintf(path, sizeof(path), "works.%s", desc->config_name);
-        config_setting_t *wset = config_lookup(&cfg, path);
-        if (!wset) {
-            printf("[MAIN] Work '%s' not configured (missing %s). Skipping.\n", desc->work_type_name, path);
-            continue;
-        }
-
-        int enabled = 1;
-        config_setting_lookup_bool(wset, "enabled", &enabled);
-        if (!enabled) {
-            printf("[MAIN] Work '%s' disabled via config.\n", desc->work_type_name);
-            continue;
-        }
-
-        int instances = target_consumers_count;
-        if (config_setting_lookup_int(wset, "instances", &instances) == CONFIG_FALSE) {
-            instances = target_consumers_count;
-        }
-
-        printf("[MAIN] Provisioning work '%s' (config: %s) instances=%d\n", desc->work_type_name, desc->config_name, instances);
-
-        if (workmgr_start_work(desc, shared_pipeline, (void*)wset, instances) != 0) {
-            fprintf(stderr, "FATAL: Unable to provision work '%s'.\n", desc->work_type_name);
-            goto __service_shutdown;
-        }
+    /* Register command processors and start the configured generic consumer pool. */
+    if (workmgr_register_work(&noop_work) != WORKMGR_SUCCESS) {
+        fprintf(stderr, "FATAL: Unable to register command '%s'.\n", noop_work.work_type_name);
+        goto __service_shutdown;
     }
+
+    if (workmgr_start_consumers(shared_pipeline, min_workers, max_workers) != WORKMGR_SUCCESS) {
+        fprintf(stderr, "FATAL: Unable to start queue consumer workers.\n");
+        goto __service_shutdown;
+    }
+
+    /* Demonstrate command framing now that consumers are running. */
+    workmgr_enqueue_work(shared_pipeline, "NO_OP", NULL, 0);
 
     /* 6. Core service monitoring run loop */
     printf("[MAIN] Service loop transition into active running state finalized successfully.\n");

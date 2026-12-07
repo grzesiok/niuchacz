@@ -10,21 +10,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "algorithms/telemetry/telemetry.h"
 #include "workmgr.h"
 #include "psmgr/psmgr.h"
 
-/* 
- * Internal dynamic memory tracker to clean up instantiated execution 
- * contexts when the master node shuts down.
- */
+#define WORKMGR_MAX_REGISTERED_WORKS 64
+
 typedef struct ContextNode {
     WorkContext_t *context;
     struct ContextNode *next;
 } ContextNode_t;
 
 static ContextNode_t *g_context_list_head = NULL;
+static WorkDescriptor_t g_work_registry[WORKMGR_MAX_REGISTERED_WORKS];
+static size_t g_registered_work_count = 0;
+static int g_min_consumers = 0;
+static int g_max_consumers = 0;
+static int g_active_consumers = 0;
 
 static telemetry_list_t *g_workmgr_telemetry = NULL;
 static telemetry_entry_t g_workmgr_total_work_types;
@@ -41,61 +45,76 @@ static void i_workmgr_telemetry_init(void) {
     telemetry_alloc(g_workmgr_telemetry, "workmgr.total_spawned", TELEMETRY_TYPE_COUNTER, &g_workmgr_total_spawned);
 }
 
-/* 
- * Private wrapper function executed natively inside the forked child process context.
- * Guarantees standard initialization and clean teardown execution frames.
- */
-static void i_workmgr_child_wrapper(void *raw_ctx) {
-    WorkContext_t *w_ctx = (WorkContext_t *)raw_ctx;
-    
-    /* Safely extract the original WorkDescriptor structure appended during layout initialization */
-    /* We temporarily leverage custom_config tracking fields if needed or a dedicated wrapper struct */
-    /* To keep it clean and robust, we expect the context to be unpacked safely */
-    
-    /* 
-     * Note: Because this function executes post-fork inside the isolated child,
-     * memory tracking maps are independent. The worker loop executes until 
-     * a signal interrupts the blocking calls inside queue.c or psmgr triggers.
-     */
-    
-    /* 
-     * Finding the job blueprint to run. For standard setups, the parent passes 
-     * a combined execution payload. Let's process the work directly using 
-     * structural boundaries.
-     */
+/* Find a registered command processor. */
+static WorkDescriptor_t *i_workmgr_find_work(const char *work_type_name) {
+    if (!work_type_name) return NULL;
+
+    for (size_t i = 0; i < g_registered_work_count; i++) {
+        if (strcmp(g_work_registry[i].work_type_name, work_type_name) == 0)
+            return &g_work_registry[i];
+    }
+    return NULL;
 }
 
-/* 
- * Enhanced inner wrapper tracking execution schemas across the process mapping boundary.
- */
 typedef struct {
-    const WorkDescriptor_t *blueprint;
     WorkContext_t *work_ctx;
-} ChildExecutionPayload_t;
+} ConsumerExecutionPayload_t;
 
-static void i_workmgr_execution_gate(void *raw_payload) {
-    ChildExecutionPayload_t *payload = (ChildExecutionPayload_t *)raw_payload;
-    const WorkDescriptor_t *work = payload->blueprint;
-    WorkContext_t *ctx = payload->work_ctx;
+static void i_workmgr_consumer_setup(void *raw_ctx) {
+    WorkContext_t *ctx = (WorkContext_t *)raw_ctx;
+    if (!ctx || !ctx->pipeline) _exit(EXIT_FAILURE);
+    queue_consumer_new(ctx->pipeline);
+    printf("[WORKMGR][CONSUMER] Worker PID %d started and listening for commands.\n", getpid());
+}
 
-    if (!work || !ctx) {
-        exit(EXIT_FAILURE);
+static void i_workmgr_consumer_run_loop(void *raw_ctx) {
+    WorkContext_t *ctx = (WorkContext_t *)raw_ctx;
+
+    while (1) {
+        void *queued_entry = NULL;
+        int entry_size = queue_read(ctx->pipeline, &queued_entry, NULL);
+
+        if (entry_size == QUEUE_RET_DESTROYING)
+            break;
+        if (entry_size < 0)
+            continue;
+
+        WorkMessageHeader_t *header = (WorkMessageHeader_t *)queued_entry;
+        if ((size_t)entry_size >= sizeof(*header) &&
+            header->magic == WORKMGR_MESSAGE_MAGIC &&
+            header->payload_size == (uint32_t)(entry_size - (int)sizeof(*header))) {
+
+            WorkDescriptor_t *work = i_workmgr_find_work(header->work_type_name);
+            if (work && work->work_process) {
+                const void *payload = header->payload_size
+                    ? (const void *)((const unsigned char *)queued_entry + sizeof(*header))
+                    : NULL;
+                work->work_process(payload, header->payload_size);
+            } else {
+                fprintf(stderr, "[WORKMGR][CONSUMER] Unknown work command '%s'.\n", header->work_type_name);
+            }
+        } else {
+            fprintf(stderr, "[WORKMGR][CONSUMER] Rejected malformed queued command.\n");
+        }
+
+        free(queued_entry);
     }
+}
 
-    /* 1. Invoke child context specific setups (e.g. open database, bind socket) */
-    if (work->work_setup) {
-        work->work_setup(ctx);
-    }
+static void i_workmgr_consumer_teardown(void *raw_ctx) {
+    WorkContext_t *ctx = (WorkContext_t *)raw_ctx;
+    if (ctx && ctx->pipeline)
+        queue_consumer_free(ctx->pipeline);
+}
 
-    /* 2. Execute the primary long-running data loop */
-    if (work->work_run_loop) {
-        work->work_run_loop(ctx);
-    }
+static void i_workmgr_consumer_gate(void *raw_payload) {
+    ConsumerExecutionPayload_t *payload = (ConsumerExecutionPayload_t *)raw_payload;
+    if (!payload || !payload->work_ctx)
+        _exit(EXIT_FAILURE);
 
-    /* 3. Execute graceful local cleanups if the loop terminates cleanly */
-    if (work->work_teardown) {
-        work->work_teardown(ctx);
-    }
+    i_workmgr_consumer_setup(payload->work_ctx);
+    i_workmgr_consumer_run_loop(payload->work_ctx);
+    i_workmgr_consumer_teardown(payload->work_ctx);
 }
 
 int workmgr_init(void) {
@@ -103,78 +122,128 @@ int workmgr_init(void) {
     telemetry_update(&g_workmgr_total_work_types, 0);
     telemetry_update(&g_workmgr_active_workers, 0);
     telemetry_update(&g_workmgr_total_spawned, 0);
+
     g_context_list_head = NULL;
+    g_registered_work_count = 0;
+    g_min_consumers = 0;
+    g_max_consumers = 0;
+    g_active_consumers = 0;
+    memset(g_work_registry, 0, sizeof(g_work_registry));
     return WORKMGR_SUCCESS;
 }
 
-int workmgr_start_work(const WorkDescriptor_t *work_item, queue_t *pipeline, void *custom_config, int instance_count) {
-    int i;
-    if (!work_item || !pipeline || instance_count <= 0) return WORKMGR_ERROR;
+int workmgr_register_work(const WorkDescriptor_t *work) {
+    if (!work || !work->work_type_name || work->work_type_name[0] == '\0' || !work->work_process)
+        return WORKMGR_ERROR;
 
-    printf("[WORKMGR] Dispatching work type '%s' across %d execution nodes...\n", 
-           work_item->work_type_name, instance_count);
+    if (i_workmgr_find_work(work->work_type_name) != NULL)
+        return WORKMGR_ERROR;
 
-    telemetry_update(&g_workmgr_total_work_types, 1);
+    if (g_registered_work_count >= WORKMGR_MAX_REGISTERED_WORKS)
+        return WORKMGR_ERROR;
 
-    for (i = 0; i < instance_count; i++) {
-        /* Allocate a robust context tracking packet for each individual worker process instance */
-        WorkContext_t *ctx = (WorkContext_t *)malloc(sizeof(WorkContext_t));
-        ChildExecutionPayload_t *payload = (ChildExecutionPayload_t *)malloc(sizeof(ChildExecutionPayload_t));
-        
+    g_work_registry[g_registered_work_count++] = *work;
+    telemetry_update(&g_workmgr_total_work_types, g_registered_work_count);
+    return WORKMGR_SUCCESS;
+}
+
+int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count) {
+    if (!pipeline || min_count <= 0 || max_count <= 0 || min_count > max_count)
+        return WORKMGR_ERROR;
+
+    g_min_consumers = min_count;
+    g_max_consumers = max_count;
+
+    for (int i = 0; i < min_count; i++) {
+        WorkContext_t *ctx = (WorkContext_t *)calloc(1, sizeof(*ctx));
+        ConsumerExecutionPayload_t *payload = (ConsumerExecutionPayload_t *)malloc(sizeof(*payload));
         if (!ctx || !payload) {
-            fprintf(stderr, "[WORKMGR][ERROR] Execution framework memory allocation allocation failure.\n");
-            if (ctx) free(ctx);
-            if (payload) free(payload);
+            free(ctx);
+            free(payload);
             return WORKMGR_ERROR;
         }
 
         ctx->pipeline = pipeline;
-        ctx->custom_config = custom_config;
-
-        payload->blueprint = work_item;
+        ctx->custom_config = NULL;
         payload->work_ctx = ctx;
 
-        /* Track allocations inside the master node registry loop to guarantee cleanup paths */
-        ContextNode_t *node = (ContextNode_t *)malloc(sizeof(ContextNode_t));
+        ContextNode_t *node = (ContextNode_t *)malloc(sizeof(*node));
         if (node) {
             node->context = ctx;
             node->next = g_context_list_head;
             g_context_list_head = node;
         }
 
-        /* 
-         * Delegate the execution tracking layout to the Process Supervisor.
-         * The supervisor executes fork() and diverts the execution line into the wrapper gate.
-         */
-        pid_t spawned_pid = psmgr_spawn_worker(work_item->work_type_name, i_workmgr_execution_gate, (void *)payload);
-        
-        /* The payload configuration block is now safely inherited by the child, master can release its temporary copy */
-        free(payload); 
+        pid_t pid = psmgr_spawn_worker("QUEUE_CONSUMER", i_workmgr_consumer_gate, payload);
+        free(payload);
 
-        if (spawned_pid >= 0) {
-            telemetry_update(&g_workmgr_total_spawned, 1);
-            telemetry_update(&g_workmgr_active_workers, telemetry_get_value(&g_workmgr_active_workers) + 1);
-        }
-
-        if (spawned_pid < 0) {
-            fprintf(stderr, "[WORKMGR][ERROR] Failed to deploy instance %d of work layout '%s'.\n", i, work_item->work_type_name);
+        if (pid >= 0) {
+            g_active_consumers++;
+            telemetry_update(&g_workmgr_total_spawned, telemetry_get_value(&g_workmgr_total_spawned) + 1);
+            telemetry_update(&g_workmgr_active_workers, g_active_consumers);
+        } else {
+            fprintf(stderr, "[WORKMGR][ERROR] Failed to start consumer %d.\n", i);
             return WORKMGR_ERROR;
         }
     }
 
+    printf("[WORKMGR] Started %d of %d maximum queue consumers.\n", g_active_consumers, g_max_consumers);
     return WORKMGR_SUCCESS;
+}
+
+int workmgr_enqueue_work(queue_t *pipeline, const char *work_type_name,
+                         const void *payload, size_t payload_size) {
+    if (!pipeline || !work_type_name || work_type_name[0] == '\0')
+        return WORKMGR_ERROR;
+
+    if (i_workmgr_find_work(work_type_name) == NULL)
+        return WORKMGR_ERROR;
+
+    if (payload_size > 0 && payload == NULL)
+        return WORKMGR_ERROR;
+
+    WorkMessageHeader_t header;
+    memset(&header, 0, sizeof(header));
+    header.magic = WORKMGR_MESSAGE_MAGIC;
+    header.payload_size = (uint32_t)payload_size;
+
+    if (payload_size != (uint32_t)payload_size)
+        return WORKMGR_ERROR;
+
+    size_t name_size = strnlen(work_type_name, WORKMGR_WORK_NAME_MAX - 1);
+    memcpy(header.work_type_name, work_type_name, name_size);
+    header.work_type_name[name_size] = '\0';
+
+    size_t entry_size = sizeof(header) + payload_size;
+    if (entry_size < sizeof(header))
+        return WORKMGR_ERROR;
+
+    void *entry = malloc(entry_size);
+    if (!entry)
+        return WORKMGR_ERROR;
+
+    memcpy(entry, &header, sizeof(header));
+    if (payload_size > 0)
+        memcpy((unsigned char *)entry + sizeof(header), payload, payload_size);
+
+    int written = queue_write(pipeline, entry, entry_size, NULL);
+    free(entry);
+
+    return written == (int)entry_size ? WORKMGR_SUCCESS : written;
 }
 
 void workmgr_destroy(void) {
     ContextNode_t *current = g_context_list_head;
     while (current != NULL) {
         ContextNode_t *next_node = current->next;
-        if (current->context) {
-            free(current->context);
-        }
+        free(current->context);
         free(current);
         current = next_node;
     }
     g_context_list_head = NULL;
+    g_registered_work_count = 0;
+    g_active_consumers = 0;
+    g_min_consumers = 0;
+    g_max_consumers = 0;
     printf("[WORKMGR] Execution engine tracking structures cleared successfully.\n");
 }

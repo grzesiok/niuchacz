@@ -7,41 +7,49 @@
 #ifndef WORKMGR_H
 #define WORKMGR_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include "algorithms/queue/queue.h"
 
-#define WORKMGR_SUCCESS  0
-#define WORKMGR_ERROR   -1
+#define WORKMGR_SUCCESS 0
+#define WORKMGR_ERROR  -1
 
-/* 
- * Universal blueprint definition for any Work unit.
- * Isolates execution logic via clean function pointers.
- */
+#define WORKMGR_MESSAGE_MAGIC 0x4E57434D /* "NWCM" */
+#define WORKMGR_WORK_NAME_MAX 64
+
+/* Queued command envelope. Payload follows this structure in the queue entry. */
 typedef struct {
-    const char *work_type_name;         /* e.g., "PCAP_PRODUCER", "SQLITE_CONSUMER" */
-    const char *config_name;           /* config section name under works (e.g., "pcap_producer") */
-    void (*work_setup)(void *ctx);      /* Invoked immediately after fork inside child context */
-    void (*work_run_loop)(void *ctx);   /* The long-running operational core execution loop */
-    void (*work_teardown)(void *ctx);   /* Invoked during graceful child process exit sequence */
+    uint32_t magic;
+    uint32_t payload_size;
+    char work_type_name[WORKMGR_WORK_NAME_MAX];
+} WorkMessageHeader_t;
+
+/* A registered command processor. It is executed by a queue consumer child. */
+typedef int (*WorkProcess_fn)(const void *payload, size_t payload_size);
+
+typedef struct {
+    const char *work_type_name;
+    WorkProcess_fn work_process;
 } WorkDescriptor_t;
 
-/* 
- * Internal runtime context bundled and passed to each spawned child process instance.
- */
+/* Runtime context used by internal consumer processes. */
 typedef struct {
-    queue_t *pipeline;                  /* Reference pointer to the process-shared queue */
-    void *custom_config;                /* Reference to runtime configuration blocks (e.g., interface string) */
+    queue_t *pipeline;
+    void *custom_config;
 } WorkContext_t;
 
-/* Initializes the Work Manager engine components */
 int workmgr_init(void);
 
-/* 
- * Dispatches a specified Work configuration type.
- * Spawns 'instance_count' parallel processes isolated via psmgr.
- */
-int workmgr_start_work(const WorkDescriptor_t *work_item, queue_t *pipeline, void *custom_config, int instance_count);
+/* Register a named command that consumers can dispatch. */
+int workmgr_register_work(const WorkDescriptor_t *work);
 
-/* Reclaims local operational memory allocations */
+/* Create a fixed pool of generic consumers. count must fit [min, max]. */
+int workmgr_start_consumers(queue_t *pipeline, int min_count, int max_count);
+
+/* Enqueue a command for consumption. The payload is copied into the queue. */
+int workmgr_enqueue_work(queue_t *pipeline, const char *work_type_name,
+                         const void *payload, size_t payload_size);
+
 void workmgr_destroy(void);
 
 #endif /* WORKMGR_H */
