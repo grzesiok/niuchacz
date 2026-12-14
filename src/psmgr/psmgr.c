@@ -142,6 +142,7 @@ void psmgr_periodic_check(void) {
         if (res > 0) {
             /* Child changed layout state or died */
             g_process_table[i].is_active = false;
+            g_process_table[i].pid = 0;
             telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
             telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
 
@@ -158,6 +159,7 @@ void psmgr_periodic_check(void) {
             } else {
                 /* System reaped the child elsewhere, clear slots safely */
                 g_process_table[i].is_active = false;
+                g_process_table[i].pid = 0;
                 telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
                 telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
             }
@@ -176,8 +178,23 @@ void psmgr_stop_all_workers(void) {
     /* Phase 1: Issue SIGTERM softly across all active targets */
     for (i = 0; i < g_max_slots; i++) {
         if (g_process_table[i].is_active) {
-            printf("[PSMGR] Transmitting SIGTERM to worker '%s' (PID: %d)...\n", g_process_table[i].name, g_process_table[i].pid);
-            kill(g_process_table[i].pid, SIGTERM);
+            pid_t worker_pid = g_process_table[i].pid;
+            if (worker_pid <= 1 || worker_pid == getpid()) {
+                fprintf(stderr, "[PSMGR][WARN] Refusing invalid worker PID %d in slot %d.\n",
+                        (int)worker_pid, i);
+                g_process_table[i].is_active = false;
+                g_process_table[i].pid = 0;
+                telemetry_update(&g_psmgr_active_count,
+                                 telemetry_get_value(&g_psmgr_active_count) > 0
+                                     ? telemetry_get_value(&g_psmgr_active_count) - 1
+                                     : 0);
+                telemetry_update(&g_psmgr_workers_count,
+                                 telemetry_get_value(&g_psmgr_active_count));
+                continue;
+            }
+            printf("[PSMGR] Transmitting SIGTERM to worker '%s' (PID: %d)...\n",
+                   g_process_table[i].name, (int)worker_pid);
+            kill(worker_pid, SIGTERM);
         }
     }
 
@@ -193,6 +210,7 @@ void psmgr_stop_all_workers(void) {
             pid_t res = waitpid(g_process_table[i].pid, &status, WNOHANG);
             if (res > 0 || (res == -1 && errno == ECHILD)) {
                 g_process_table[i].is_active = false;
+                g_process_table[i].pid = 0;
                 remaining_workers--;
                 telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
                 telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
@@ -203,15 +221,33 @@ void psmgr_stop_all_workers(void) {
     /* Phase 3: Forcefully escalate remaining unresponsive targets to SIGKILL */
     for (i = 0; i < g_max_slots; i++) {
         if (g_process_table[i].is_active) {
-            fprintf(stderr, "[PSMGR][WARN] Worker '%s' (PID: %d) ignored SIGTERM. Escalating to SIGKILL.\n", 
-                    g_process_table[i].name, g_process_table[i].pid);
-            kill(g_process_table[i].pid, SIGKILL);
-            
-            /* Clean up zombie processes instantly since SIGKILL cannot be blocked or handled */
-            waitpid(g_process_table[i].pid, NULL, 0);
+            pid_t worker_pid = g_process_table[i].pid;
+            if (worker_pid <= 1 || worker_pid == getpid()) {
+                fprintf(stderr, "[PSMGR][WARN] Refusing invalid worker PID %d in slot %d.\n",
+                        (int)worker_pid, i);
+                g_process_table[i].is_active = false;
+                g_process_table[i].pid = 0;
+                telemetry_update(&g_psmgr_active_count,
+                                 telemetry_get_value(&g_psmgr_active_count) > 0
+                                     ? telemetry_get_value(&g_psmgr_active_count) - 1
+                                     : 0);
+                telemetry_update(&g_psmgr_workers_count,
+                                 telemetry_get_value(&g_psmgr_active_count));
+                continue;
+            }
+            fprintf(stderr, "[PSMGR][WARN] Worker '%s' (PID: %d) ignored SIGTERM. Escalating to SIGKILL.\n",
+                    g_process_table[i].name, (int)worker_pid);
+            kill(worker_pid, SIGKILL);
+
+            waitpid(worker_pid, NULL, 0);
             g_process_table[i].is_active = false;
-            telemetry_update(&g_psmgr_active_count, telemetry_get_value(&g_psmgr_active_count) > 0 ? telemetry_get_value(&g_psmgr_active_count) - 1 : 0);
-            telemetry_update(&g_psmgr_workers_count, telemetry_get_value(&g_psmgr_active_count));
+            g_process_table[i].pid = 0;
+            telemetry_update(&g_psmgr_active_count,
+                             telemetry_get_value(&g_psmgr_active_count) > 0
+                                 ? telemetry_get_value(&g_psmgr_active_count) - 1
+                                 : 0);
+            telemetry_update(&g_psmgr_workers_count,
+                             telemetry_get_value(&g_psmgr_active_count));
         }
     }
 

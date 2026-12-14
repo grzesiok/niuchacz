@@ -148,9 +148,13 @@ __service_shutdown:
     /* Work manager owns process supervision and shared ring-buffer cleanup. */
 
     /* Free local component infrastructure assets */
+    printf("[MAIN] Stopping control socket...\n");
     control_stop();
+    printf("[MAIN] Stopping work manager...\n");
     workmgr_destroy();
+    printf("[MAIN] Stopping telemetry...\n");
     telemetry_mgr_stop();
+    printf("[MAIN] Telemetry stopped.\n");
     config_destroy(&cfg);
 
     printf("[MAIN] Service execution cleanup sequence finalized successfully. Done.\n");

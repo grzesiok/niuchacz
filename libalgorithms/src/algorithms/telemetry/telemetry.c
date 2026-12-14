@@ -263,6 +263,7 @@ void telemetry_stop_socket(void)
         g_telemetry_mgr.socket_path[0] = '\0';
     }
     if (g_telemetry_mgr.socket_thread) {
+        pthread_cancel(g_telemetry_mgr.socket_thread);
         pthread_join(g_telemetry_mgr.socket_thread, NULL);
         g_telemetry_mgr.socket_thread = 0;
     }

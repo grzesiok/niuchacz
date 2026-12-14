@@ -1,7 +1,7 @@
 # Graceful Worker and Service Shutdown
 
 - **Type:** Bug fix
-- **Status:** Partially implemented
+- **Status:** Implemented in source; live systemd validation pending
 - **Priority:** High
 - **Components:** systemd, main loop, Work Manager, PSMGR, queue, telemetry
 

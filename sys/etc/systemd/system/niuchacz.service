@@ -19,5 +19,8 @@ RuntimeDirectoryMode=0750
 StateDirectory=niuchacz
 ConfigurationDirectory=niuchacz
 
+# Add a bounded systemd stop timeout to avoid ninety-second hangs
+TimeoutStopSec=15s
+
 [Install]
 WantedBy=multi-user.target

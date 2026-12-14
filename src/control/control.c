@@ -128,6 +128,10 @@ static void i_control_format_workers(char *response, size_t response_size);
 static void i_control_format_workmgr(char *response, size_t response_size);
 
 static void i_control_handle_client(int client_fd) {
+    int flags = fcntl(client_fd, F_GETFL, 0);
+    if (flags >= 0)
+        (void)fcntl(client_fd, F_SETFL, flags | O_NONBLOCK);
+
     char request[CONTROL_REQUEST_LIMIT + 1];
     ssize_t received = 0;
 

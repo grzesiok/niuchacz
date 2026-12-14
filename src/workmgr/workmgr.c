@@ -32,6 +32,7 @@ static size_t g_registered_work_count = 0;
 static int g_min_consumers = 0;
 static int g_max_consumers = 0;
 static int g_active_consumers = 0;
+static int g_shutting_down = 0;
 static size_t g_ring_buffer_bytes = 0;
 
 static telemetry_list_t *g_workmgr_telemetry = NULL;
@@ -135,6 +136,7 @@ int workmgr_init(size_t ring_buffer_bytes, int min_count, int max_count) {
     g_min_consumers = min_count;
     g_max_consumers = max_count;
     g_active_consumers = 0;
+    g_shutting_down = 0;
     g_pipeline = NULL;
     g_ring_buffer_bytes = ring_buffer_bytes;
     memset(g_work_registry, 0, sizeof(g_work_registry));
@@ -183,7 +185,7 @@ int workmgr_register_work(const WorkDescriptor_t *work) {
 }
 
 int workmgr_start_consumers(void) {
-    if (!g_pipeline)
+    if (g_shutting_down || !g_pipeline)
         return WORKMGR_ERROR;
 
     for (int i = 0; i < g_min_consumers; i++) {
@@ -225,7 +227,7 @@ int workmgr_start_consumers(void) {
 
 int workmgr_enqueue_work(const char *work_type_name,
                          const void *payload, size_t payload_size) {
-    if (!g_pipeline || !work_type_name || work_type_name[0] == '\0')
+    if (g_shutting_down || !g_pipeline || !work_type_name || work_type_name[0] == '\0')
         return WORKMGR_ERROR;
 
     if (i_workmgr_find_work(work_type_name) == NULL)
@@ -269,6 +271,8 @@ void workmgr_periodic_check(void) {
 }
 
 void workmgr_destroy(void) {
+    g_shutting_down = 1;
+
     if (g_pipeline)
         queue_shutdown(g_pipeline);
 
@@ -293,6 +297,7 @@ void workmgr_destroy(void) {
     g_min_consumers = 0;
     g_max_consumers = 0;
     g_ring_buffer_bytes = 0;
+    g_shutting_down = 0;
     printf("[WORKMGR] Execution engine tracking structures cleared successfully.\n");
 }
 
