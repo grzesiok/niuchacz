@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Deciders:** Niuchacz maintainers
 - **Related architecture:** [`docs/adr/0001-remote-control.md`](0001-remote-control.md)
-- **Related design:** [`docs/remote.md`](../remote.md)
+- **Related work items:** [`docs/work-items/`](../work-items/)
 
 ## Context
 
@@ -574,7 +574,6 @@ These features must preserve queue framing and ownership rules rather than bypas
 Changes to queue or work behavior must update:
 
 - `README.md`;
-- `docs/remote.md`;
 - `src/workmgr/workmgr.h`;
 - `src/psmgr/psmgr.h`;
 - queue API documentation;

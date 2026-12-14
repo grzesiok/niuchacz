@@ -4,7 +4,7 @@
 - **Date:** 2026-12-10
 - **Deciders:** Niuchacz maintainers
 - **Related architecture:** [`docs/adr/0002-queue-centric-execution.md`](0002-queue-centric-execution.md)
-- **Related design:** [`docs/remote.md`](../remote.md)
+- **Related work items:** [`docs/work-items/`](../work-items/)
 
 ## Context
 

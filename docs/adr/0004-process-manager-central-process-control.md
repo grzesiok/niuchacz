@@ -5,7 +5,7 @@
 - **Deciders:** Niuchacz maintainers
 - **Related architecture:** [`docs/adr/0002-queue-centric-execution.md`](0002-queue-centric-execution.md)
 - **Related architecture:** [`docs/adr/0003-work-manager-central-message-processing.md`](0003-work-manager-central-message-processing.md)
-- **Related design:** [`docs/remote.md`](../remote.md)
+- **Related work items:** [`docs/work-items/`](../work-items/)
 
 ## Context
 

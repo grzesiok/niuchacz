@@ -144,7 +144,9 @@ Database initialization is not currently part of the top-level `main.c` service 
 ├── sys/etc/
 │   ├── niuchacz/              # System configuration
 │   └── systemd/system/        # systemd service unit
-├── docs/remote.md             # Remote-control implementation plan
+├── docs/
+│   ├── adr/                   # Architecture decision records
+│   └── work-items/            # Planned features and bug fixes
 ├── Makefile.am
 ├── configure.ac
 ├── LICENSE
@@ -397,13 +399,9 @@ socat - UNIX-CONNECT:/run/niuchacz/telemetry.sock
 
 ## Remote Control
 
-Remote and local control is described in detail in:
+Unimplemented remote-control work is tracked in `docs/work-items/`.
 
-```text
-docs/remote.md
-```
-
-The proposed design uses:
+The implemented design currently uses:
 
 - a Bash `/usr/bin/niuchaczctl` client;
 - Unix sockets for local daemon communication;
@@ -562,8 +560,6 @@ Planned or partially implemented:
 - proper `SIGHUP` reload behavior;
 - complete packet-capture integration;
 - JSON control API.
-
-The remote-control design is documented separately in `docs/remote.md`.
 
 ## Contributing
 

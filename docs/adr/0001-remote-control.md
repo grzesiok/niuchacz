@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-07
-- **Related design:** [`docs/remote.md`](../remote.md)
+- **Related work items:** [`docs/work-items/`](../work-items/)
 - **Owners:** Niuchacz maintainers
 - **Decision scope:** Local command transport and service lifecycle integration
 
@@ -436,7 +436,6 @@ At minimum, implementation must cover:
 Implementation work must keep the following documentation synchronized:
 
 - `README.md`;
-- `docs/remote.md`;
 - systemd unit comments or unit documentation;
 - CLI `--help` output;
 - protocol documentation;
