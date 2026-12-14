@@ -32,6 +32,7 @@ static telemetry_list_t *g_psmgr_telemetry = NULL;
 static telemetry_entry_t g_psmgr_active_count;
 static telemetry_entry_t g_psmgr_total_spawned;
 static telemetry_entry_t g_psmgr_workers_count;
+static int i_psmgr_expand_process_table(void);
 
 static void i_psmgr_telemetry_init(void) {
     if (g_psmgr_telemetry != NULL) return;

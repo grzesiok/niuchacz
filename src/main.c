@@ -19,6 +19,7 @@
 
 /* Modular project architecture headers */
 #include "workmgr/workmgr.h"
+#include "control/control.h"
 #include "algorithms/telemetry/telemetry.h"
 #include "algorithms/sizeparse.h"
 
@@ -125,11 +126,17 @@ int main(int argc, char *argv[]) {
         goto __service_shutdown;
     }
 
+    if (control_start(CONTROL_DEFAULT_SOCKET) != CONTROL_SUCCESS) {
+        fprintf(stderr, "FATAL: Control socket initialization failed.\n");
+        goto __service_shutdown;
+    }
+
     /* 6. Core service monitoring run loop */
     printf("[MAIN] Service loop transition into active running state finalized successfully.\n");
     
     while (g_service_active) {
         workmgr_periodic_check();
+        control_periodic_check();
         /* Yield thread context safely to reduce processor spin loads */
         usleep(250000); 
     }
@@ -141,6 +148,7 @@ __service_shutdown:
     /* Work manager owns process supervision and shared ring-buffer cleanup. */
 
     /* Free local component infrastructure assets */
+    control_stop();
     workmgr_destroy();
     telemetry_mgr_stop();
     config_destroy(&cfg);

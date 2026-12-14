@@ -11,6 +11,10 @@ Restart=on-failure
 # Ensures that if one isolated component crashes unexpectedly, systemd monitors the group
 KillMode=control-group
 
+# Runtime socket directory for Niuchacz Unix-domain sockets
+RuntimeDirectory=niuchacz
+RuntimeDirectoryMode=0750
+
 # Sandbox security directory restrictions definitions
 StateDirectory=niuchacz
 ConfigurationDirectory=niuchacz

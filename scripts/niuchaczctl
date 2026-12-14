@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+
+set -u
+
+CONTROL_SOCKET="${NIUCHACZ_CONTROL_SOCKET:-/run/niuchacz/control.sock}"
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: niuchaczctl ping
+
+Options:
+  -h, --help  Show this help
+
+Environment:
+  NIUCHACZ_CONTROL_SOCKET  Override the control Unix socket path
+EOF
+}
+
+if [[ $# -eq 1 && ( $1 == "-h" || $1 == "--help" ) ]]; then
+    usage
+    exit 0
+fi
+
+if [[ $# -ne 1 || $1 != "ping" ]]; then
+    usage
+    exit 2
+fi
+
+if [[ ! -S "$CONTROL_SOCKET" ]]; then
+    printf 'niuchacz control socket unavailable: %s\n' "$CONTROL_SOCKET" >&2
+    exit 3
+fi
+
+response=""
+if command -v socat >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+        response="$(printf 'ping\n' | timeout 3 socat -T 3 - "UNIX-CONNECT:${CONTROL_SOCKET}" 2>/dev/null)" || {
+            printf 'niuchacz daemon did not answer ping\n' >&2
+            exit 3
+        }
+    else
+        response="$(printf 'ping\n' | socat -T 3 - "UNIX-CONNECT:${CONTROL_SOCKET}" 2>/dev/null)" || {
+            printf 'niuchacz daemon did not answer ping\n' >&2
+            exit 3
+        }
+    fi
+elif command -v nc >/dev/null 2>&1; then
+    if command -v timeout >/dev/null 2>&1; then
+        response="$(printf 'ping\n' | timeout 3 nc -w 3 -U "$CONTROL_SOCKET" 2>/dev/null)" || {
+            printf 'niuchacz daemon did not answer ping\n' >&2
+            exit 3
+        }
+    else
+        response="$(printf 'ping\n' | nc -w 3 -U "$CONTROL_SOCKET" 2>/dev/null)" || {
+            printf 'niuchacz daemon did not answer ping\n' >&2
+            exit 3
+        }
+    fi
+else
+    printf 'missing Unix-socket client: install socat or nc (netcat)\n' >&2
+    exit 1
+fi
+
+if [[ -z "$response" ]]; then
+    printf 'niuchacz daemon returned an empty response\n' >&2
+    exit 5
+fi
+
+printf '%s\n' "$response"
+
+if [[ "$response" == *PONG* ]]; then
+    exit 0
+fi
+
+exit 1
