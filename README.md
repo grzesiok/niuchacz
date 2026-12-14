@@ -76,10 +76,22 @@ The telemetry subsystem provides:
 The default telemetry socket is currently:
 
 ```text
-/tmp/niuchacz-monitor.sock
+/run/niuchacz/telemetry.sock
 ```
 
-A future remote-control implementation should move the socket into a systemd runtime directory such as `/run/niuchacz/telemetry.sock`.
+The API is Unix-socket based. The telemetry socket thread accepts a connection and sends the current snapshot as JSON.
+
+Example client-side access with a Unix-socket-capable tool:
+
+```bash
+nc -U /run/niuchacz/telemetry.sock
+```
+
+or:
+
+```bash
+socat - UNIX-CONNECT:/run/niuchacz/telemetry.sock
+```
 
 ### Database support
 
@@ -366,7 +378,7 @@ Do not use `systemctl reload niuchacz` until `SIGHUP` reload behavior is impleme
 The telemetry manager starts during daemon initialization and exposes a live JSON snapshot at:
 
 ```text
-/tmp/niuchacz-monitor.sock
+/run/niuchacz/telemetry.sock
 ```
 
 The API is Unix-socket based. The telemetry socket thread accepts a connection and sends the current snapshot as JSON.
@@ -374,16 +386,14 @@ The API is Unix-socket based. The telemetry socket thread accepts a connection a
 Example client-side access with a Unix-socket-capable tool:
 
 ```bash
-nc -U /tmp/niuchacz-monitor.sock
+nc -U /run/niuchacz/telemetry.sock
 ```
 
 or:
 
 ```bash
-socat - UNIX-CONNECT:/tmp/niuchacz-monitor.sock
+socat - UNIX-CONNECT:/run/niuchacz/telemetry.sock
 ```
-
-The exact tool availability depends on the distribution.
 
 ## Remote Control
 
@@ -519,7 +529,7 @@ For example:
 
 - The daemon is currently designed to run as `root` in the example systemd unit.
 - The current service has no dedicated control authentication layer.
-- Telemetry currently uses `/tmp/niuchacz-monitor.sock`; this should be migrated to a systemd runtime directory before exposing it broadly.
+- Telemetry uses `/run/niuchacz/telemetry.sock`, managed by the systemd runtime directory.
 - Remote access should be implemented through SSH and Unix sockets rather than a public TCP control port.
 - Shell command text must never be executed from a control socket.
 - Service stop/restart/reload operations should be delegated to systemd.

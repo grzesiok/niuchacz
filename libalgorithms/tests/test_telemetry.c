@@ -112,6 +112,8 @@ Suite *telemetry_suite(void)
 
 int main(void)
 {
+    setenv("NIUCHACZ_TELEMETRY_SOCKET", "/tmp/niuchacz-telemetry-test-default.sock", 1);
+
     int number_failed;
     Suite *s = telemetry_suite();
     SRunner *sr = srunner_create(s);

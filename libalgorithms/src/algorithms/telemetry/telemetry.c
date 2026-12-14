@@ -10,6 +10,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 
 struct telemetry_list_t {
     char *name;
@@ -31,7 +33,7 @@ typedef struct {
     int *first;
 } telemetry_emit_ctx_t;
 
-#define TELEMETRY_DEFAULT_SOCKET "/tmp/niuchacz-monitor.sock"
+#define TELEMETRY_DEFAULT_SOCKET "/run/niuchacz/telemetry.sock"
 
 static telemetry_mgr_t g_telemetry_mgr = { .manager_list = NULL, .socket_fd = -1, .socket_path = {0}, .socket_thread = 0, .socket_running = 0 };
 
@@ -129,7 +131,10 @@ static void *i_telemetry_socket_thread(void *arg)
 
         client_fd = accept(g_telemetry_mgr.socket_fd, NULL, NULL);
         if (client_fd < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+                usleep(50000);
+                continue;
+            }
             usleep(200000);
             continue;
         }
@@ -153,8 +158,16 @@ int telemetry_mgr_start(void) {
         return -1;
     }
 
-    fprintf(stderr, "[TELEMETRY] telemetry_mgr_start: initializing manager, socket=%s\n", TELEMETRY_DEFAULT_SOCKET);
-    return telemetry_start_socket(TELEMETRY_DEFAULT_SOCKET);
+    const char *configured_socket = getenv("NIUCHACZ_TELEMETRY_SOCKET");
+    const char *initial_socket = configured_socket && configured_socket[0]
+        ? configured_socket
+        : TELEMETRY_DEFAULT_SOCKET;
+
+    fprintf(stderr, "[TELEMETRY] telemetry_mgr_start: initializing manager, socket=%s\n", initial_socket);
+    if (telemetry_start_socket(initial_socket) == 0)
+        return 0;
+
+    return -1;
 }
 
 void telemetry_mgr_stop(void) {
@@ -192,6 +205,19 @@ int telemetry_start_socket(const char *sock_path)
     addr.sun_family = AF_UNIX;
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
 
+    const char *slash = strrchr(sock_path, '/');
+    if (slash && slash != sock_path) {
+        char directory[256];
+        size_t directory_length = (size_t)(slash - sock_path);
+        if (directory_length > 0 && directory_length < sizeof(directory)) {
+            memcpy(directory, sock_path, directory_length);
+            directory[directory_length] = '\0';
+            if (mkdir(directory, 0750) < 0 && errno != EEXIST)
+                fprintf(stderr, "[TELEMETRY] Failed to create runtime directory %s: %s\n",
+                        directory, strerror(errno));
+        }
+    }
+
     if (bind(g_telemetry_mgr.socket_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         fprintf(stderr, "[TELEMETRY] telemetry_start_socket: bind(%s) failed: %s\n", sock_path, strerror(errno));
         close(g_telemetry_mgr.socket_fd);
@@ -199,12 +225,19 @@ int telemetry_start_socket(const char *sock_path)
         return -1;
     }
 
+    int flags = fcntl(g_telemetry_mgr.socket_fd, F_GETFL, 0);
+    if (flags >= 0)
+        (void)fcntl(g_telemetry_mgr.socket_fd, F_SETFL, flags | O_NONBLOCK);
+
     if (listen(g_telemetry_mgr.socket_fd, 8) < 0) {
         fprintf(stderr, "[TELEMETRY] telemetry_start_socket: listen() failed: %s\n", strerror(errno));
         close(g_telemetry_mgr.socket_fd);
         g_telemetry_mgr.socket_fd = -1;
         return -1;
     }
+
+    if (chmod(sock_path, 0660) < 0)
+        fprintf(stderr, "[TELEMETRY] Failed to set telemetry socket permissions: %s\n", strerror(errno));
 
     snprintf(g_telemetry_mgr.socket_path, sizeof(g_telemetry_mgr.socket_path), "%s", sock_path);
     g_telemetry_mgr.socket_running = 1;
@@ -275,7 +308,7 @@ int telemetry_alloc(telemetry_list_t *list, const char *name, telemetry_behavior
     if (list == NULL || name == NULL || entry == NULL) return -1;
 
     entry->flags = flags;
-    entry->value = 0;
+    atomic_init(&entry->value, 0);
     
     if (art_insert(&list->tree, (const unsigned char*)name, strlen(name), entry) == entry) {
         return -1;
@@ -305,21 +338,32 @@ telemetry_entry_t* telemetry_find(const telemetry_list_t *list, const char *name
 }
 
 uint64_t telemetry_update(telemetry_entry_t *entry, uint64_t value) {
-    if (entry == NULL) return 0;
+    if (!entry)
+        return 0;
 
     switch (entry->flags) {
         case TELEMETRY_TYPE_COUNTER:
-            return __atomic_add_fetch(&entry->value, value, __ATOMIC_RELEASE);
-        case TELEMETRY_TYPE_INCREMENT:
-            return __atomic_add_fetch(&entry->value, 1ULL, __ATOMIC_RELEASE);
+            return (uint64_t)atomic_fetch_add_explicit(&entry->value,
+                                                       (uint_fast64_t)value,
+                                                       memory_order_relaxed) + value;
         case TELEMETRY_TYPE_GAUGE:
-            __atomic_store_n(&entry->value, value, __ATOMIC_RELEASE);
+            atomic_store_explicit(&entry->value,
+                                  (uint_fast64_t)value,
+                                  memory_order_relaxed);
             return value;
+        case TELEMETRY_TYPE_INCREMENT:
+            return (uint64_t)atomic_fetch_add_explicit(&entry->value,
+                                                       1,
+                                                       memory_order_relaxed) + 1;
+        default:
+            return (uint64_t)atomic_load_explicit(&entry->value,
+                                                  memory_order_relaxed);
     }
-    return 0;
 }
 
 uint64_t telemetry_get_value(const telemetry_entry_t *entry) {
-    if (entry == NULL) return 0;
-    return __atomic_load_n(&entry->value, __ATOMIC_ACQUIRE);
+    return entry
+        ? (uint64_t)atomic_load_explicit(&entry->value,
+                                         memory_order_relaxed)
+        : 0;
 }

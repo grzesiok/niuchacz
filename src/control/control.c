@@ -3,6 +3,8 @@
 #endif
 
 #include "control.h"
+#include "psmgr/psmgr.h"
+#include "workmgr/workmgr.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -121,6 +123,10 @@ static void i_control_write_response(int client_fd, const char *response) {
     }
 }
 
+static void i_control_format_status(char *response, size_t response_size);
+static void i_control_format_workers(char *response, size_t response_size);
+static void i_control_format_workmgr(char *response, size_t response_size);
+
 static void i_control_handle_client(int client_fd) {
     char request[CONTROL_REQUEST_LIMIT + 1];
     ssize_t received = 0;
@@ -162,9 +168,20 @@ static void i_control_handle_client(int client_fd) {
     }
     *end = '\0';
 
+    char response[8192];
+
     if (strcmp(request, "ping") == 0)
         i_control_write_response(client_fd, "OK\nPONG\n");
-    else
+    else if (strcmp(request, "status") == 0) {
+        i_control_format_status(response, sizeof(response));
+        i_control_write_response(client_fd, response);
+    } else if (strcmp(request, "workers") == 0 || strcmp(request, "workers list") == 0) {
+        i_control_format_workers(response, sizeof(response));
+        i_control_write_response(client_fd, response);
+    } else if (strcmp(request, "workmgr") == 0) {
+        i_control_format_workmgr(response, sizeof(response));
+        i_control_write_response(client_fd, response);
+    } else
         i_control_write_response(client_fd,
                                  "ERROR=UNKNOWN_COMMAND\nMESSAGE=unknown control command\n");
 
@@ -204,4 +221,93 @@ void control_stop(void) {
                     g_control_socket_path, strerror(errno));
         g_control_socket_path[0] = '\0';
     }
+}
+
+static void i_control_format_status(char *response, size_t response_size) {
+    WorkManagerSnapshot_t work;
+    ProcessManagerSnapshot_t processes;
+
+    memset(&work, 0, sizeof(work));
+    memset(&processes, 0, sizeof(processes));
+
+    workmgr_snapshot(&work);
+    psmgr_snapshot(&processes);
+
+    int telemetry_available = access("/run/niuchacz/telemetry.sock", F_OK) == 0;
+
+    snprintf(response, response_size,
+             "OK\n"
+             "daemon.state=running\n"
+             "daemon.pid=%ld\n"
+             "workers.active=%zu\n"
+             "workers.minimum=%d\n"
+             "workers.maximum=%d\n"
+             "work_types.registered=%zu\n"
+             "ring_buffer.bytes=%zu\n"
+             "telemetry.available=%s\n",
+             (long)getpid(), processes.item_count,
+             work.min_consumers, work.max_consumers,
+             work.registered_work_count, work.ring_buffer_bytes,
+             telemetry_available ? "yes" : "no");
+
+    psmgr_snapshot_free(&processes);
+}
+
+static void i_control_format_workers(char *response, size_t response_size) {
+    ProcessManagerSnapshot_t processes;
+    memset(&processes, 0, sizeof(processes));
+
+    if (psmgr_snapshot(&processes) != PSMGR_SUCCESS) {
+        snprintf(response, response_size,
+                 "ERROR=INTERNAL_ERROR\nMESSAGE=failed to read process snapshot\n");
+        return;
+    }
+
+    size_t used = 0;
+    int written = snprintf(response + used, response_size - used,
+                           "OK\nPID NAME STATE\n");
+    if (written > 0)
+        used += (size_t)written;
+
+    for (size_t i = 0; i < processes.item_count && used < response_size; i++) {
+        written = snprintf(response + used, response_size - used,
+                           "%ld %s ACTIVE\n",
+                           (long)processes.items[i].pid,
+                           processes.items[i].name);
+        if (written < 0)
+            break;
+        used += (size_t)written;
+    }
+
+    if (used < response_size) {
+        snprintf(response + used, response_size - used,
+                 "active=%zu\nmaximum_slots=%zu\n",
+                 processes.item_count, processes.capacity);
+    }
+
+    psmgr_snapshot_free(&processes);
+}
+
+static void i_control_format_workmgr(char *response, size_t response_size) {
+    WorkManagerSnapshot_t work;
+    memset(&work, 0, sizeof(work));
+
+    if (workmgr_snapshot(&work) != WORKMGR_SUCCESS) {
+        snprintf(response, response_size,
+                 "ERROR=INTERNAL_ERROR\nMESSAGE=failed to read work manager snapshot\n");
+        return;
+    }
+
+    snprintf(response, response_size,
+             "OK\n"
+             "ring_buffer.bytes=%zu\n"
+             "workers.minimum=%d\n"
+             "workers.maximum=%d\n"
+             "workers.active=%d\n"
+             "registered_work_types=%zu\n",
+             work.ring_buffer_bytes,
+             work.min_consumers,
+             work.max_consumers,
+             work.active_consumers,
+             work.registered_work_count);
 }

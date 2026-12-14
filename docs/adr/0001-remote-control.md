@@ -130,11 +130,7 @@ Snapshot APIs will be synchronized and will be callable from the main process wi
 
 ### 5. Telemetry transport
 
-Telemetry will use a separate Unix socket:
-
-```text
-/run/niuchacz/telemetry.sock
-```
+Telemetry uses `/run/niuchacz/telemetry.sock`, managed by the systemd runtime directory. No `/tmp` fallback socket is used.
 
 The telemetry socket is a read-only monitoring endpoint. It will expose metric names and values in the existing JSON telemetry format.
 
@@ -145,8 +141,6 @@ The control socket is intended for a broader administration surface. Keeping tel
 - independent failure handling;
 - a dedicated monitoring integration;
 - future filtering and watch modes.
-
-The current `/tmp/niuchacz-monitor.sock` endpoint is transitional and will be moved to the systemd runtime directory.
 
 ### 6. Remote access
 

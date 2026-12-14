@@ -160,12 +160,11 @@ queue_t *queue_create(size_t size)
     return pqueue;
 }
 
-void queue_destroy(queue_t *pqueue)
+void queue_shutdown(queue_t *pqueue)
 {
     if (!pqueue)
         return;
 
-    /* Mark inactive and wake up anyone trapped inside blocking calls */
     pthread_mutex_lock(&pqueue->_readMutex);
     pthread_mutex_lock(&pqueue->_writeMutex);
     pqueue->_isActive = false;
@@ -175,6 +174,14 @@ void queue_destroy(queue_t *pqueue)
     pthread_mutex_unlock(&pqueue->_readMutex);
 
     telemetry_update(&g_queue_active, 0);
+}
+
+void queue_destroy(queue_t *pqueue)
+{
+    if (!pqueue)
+        return;
+
+    queue_shutdown(pqueue);
 
     /* Clean up the underlying primitives */
     pthread_cond_destroy(&pqueue->_readCondVariable);

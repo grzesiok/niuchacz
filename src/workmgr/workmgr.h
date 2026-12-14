@@ -32,6 +32,14 @@ typedef struct {
     WorkProcess_fn work_process;
 } WorkDescriptor_t;
 
+typedef struct {
+    size_t ring_buffer_bytes;
+    int min_consumers;
+    int max_consumers;
+    int active_consumers;
+    size_t registered_work_count;
+} WorkManagerSnapshot_t;
+
 /* Runtime context used by internal consumer processes. */
 typedef struct {
     queue_t *pipeline;
@@ -55,5 +63,7 @@ int workmgr_enqueue_work(const char *work_type_name,
 
 /* Stop all workers and release the work manager, queue, and process supervisor. */
 void workmgr_destroy(void);
+
+int workmgr_snapshot(WorkManagerSnapshot_t *snapshot);
 
 #endif /* WORKMGR_H */

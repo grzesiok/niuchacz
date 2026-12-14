@@ -64,6 +64,7 @@ static Suite *workmgr_suite(void) {
 }
 
 int main(void) {
+    setenv("NIUCHACZ_TELEMETRY_SOCKET", "/tmp/niuchacz-workmgr-test.sock", 1);
     Suite *suite = workmgr_suite();
     SRunner *runner = srunner_create(suite);
     srunner_run_all(runner, CK_NORMAL);

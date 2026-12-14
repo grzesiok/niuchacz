@@ -32,6 +32,7 @@ static size_t g_registered_work_count = 0;
 static int g_min_consumers = 0;
 static int g_max_consumers = 0;
 static int g_active_consumers = 0;
+static size_t g_ring_buffer_bytes = 0;
 
 static telemetry_list_t *g_workmgr_telemetry = NULL;
 static telemetry_entry_t g_workmgr_total_work_types;
@@ -135,6 +136,7 @@ int workmgr_init(size_t ring_buffer_bytes, int min_count, int max_count) {
     g_max_consumers = max_count;
     g_active_consumers = 0;
     g_pipeline = NULL;
+    g_ring_buffer_bytes = ring_buffer_bytes;
     memset(g_work_registry, 0, sizeof(g_work_registry));
 
     if (psmgr_init(32) != PSMGR_SUCCESS)
@@ -267,6 +269,9 @@ void workmgr_periodic_check(void) {
 }
 
 void workmgr_destroy(void) {
+    if (g_pipeline)
+        queue_shutdown(g_pipeline);
+
     psmgr_stop_all_workers();
     psmgr_destroy();
 
@@ -287,5 +292,18 @@ void workmgr_destroy(void) {
     g_active_consumers = 0;
     g_min_consumers = 0;
     g_max_consumers = 0;
+    g_ring_buffer_bytes = 0;
     printf("[WORKMGR] Execution engine tracking structures cleared successfully.\n");
+}
+
+int workmgr_snapshot(WorkManagerSnapshot_t *snapshot) {
+    if (!snapshot)
+        return WORKMGR_ERROR;
+
+    snapshot->ring_buffer_bytes = g_ring_buffer_bytes;
+    snapshot->min_consumers = g_min_consumers;
+    snapshot->max_consumers = g_max_consumers;
+    snapshot->active_consumers = g_active_consumers;
+    snapshot->registered_work_count = g_registered_work_count;
+    return WORKMGR_SUCCESS;
 }

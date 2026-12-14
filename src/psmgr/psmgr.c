@@ -248,3 +248,41 @@ void psmgr_destroy(void) {
     telemetry_update(&g_psmgr_workers_count, 0);
 }
 
+int psmgr_snapshot(ProcessManagerSnapshot_t *snapshot) {
+    if (!snapshot)
+        return PSMGR_ERROR;
+
+    snapshot->items = NULL;
+    snapshot->item_count = 0;
+    snapshot->capacity = g_process_table ? (size_t)g_max_slots : 0;
+
+    if (!g_process_table || g_max_slots <= 0)
+        return PSMGR_SUCCESS;
+
+    snapshot->items = calloc((size_t)g_max_slots, sizeof(*snapshot->items));
+    if (!snapshot->items)
+        return PSMGR_ERROR;
+
+    for (int i = 0; i < g_max_slots; i++) {
+        if (!g_process_table[i].is_active)
+            continue;
+
+        ProcessSnapshot_t *item = &snapshot->items[snapshot->item_count++];
+        item->pid = g_process_table[i].pid;
+        item->is_active = true;
+        snprintf(item->name, sizeof(item->name), "%s", g_process_table[i].name);
+    }
+
+    return PSMGR_SUCCESS;
+}
+
+void psmgr_snapshot_free(ProcessManagerSnapshot_t *snapshot) {
+    if (!snapshot)
+        return;
+
+    free(snapshot->items);
+    snapshot->items = NULL;
+    snapshot->item_count = 0;
+    snapshot->capacity = 0;
+}
+

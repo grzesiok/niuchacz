@@ -54,6 +54,17 @@ START_TEST(test_control_ping)
     i_send_and_receive(socket_path, "ping\n", response, sizeof(response));
     ck_assert_str_eq(response, "OK\nPONG\n");
 
+    i_send_and_receive(socket_path, "status\n", response, sizeof(response));
+    ck_assert_ptr_nonnull(strstr(response, "daemon.state=running"));
+    ck_assert_ptr_nonnull(strstr(response, "workers.active=0"));
+
+    i_send_and_receive(socket_path, "workers\n", response, sizeof(response));
+    ck_assert_ptr_nonnull(strstr(response, "PID NAME STATE"));
+    ck_assert_ptr_nonnull(strstr(response, "active=0"));
+
+    i_send_and_receive(socket_path, "workmgr\n", response, sizeof(response));
+    ck_assert_ptr_nonnull(strstr(response, "ring_buffer.bytes=0"));
+
     i_send_and_receive(socket_path, "unknown\n", response, sizeof(response));
     ck_assert_str_eq(response,
                      "ERROR=UNKNOWN_COMMAND\nMESSAGE=unknown control command\n");

@@ -3,17 +3,154 @@
 set -u
 
 CONTROL_SOCKET="${NIUCHACZ_CONTROL_SOCKET:-/run/niuchacz/control.sock}"
+TELEMETRY_SOCKET="${NIUCHACZ_TELEMETRY_SOCKET:-/run/niuchacz/telemetry.sock}"
 
 usage() {
     cat >&2 <<'EOF'
-Usage: niuchaczctl ping
+Usage:
+  niuchaczctl ping
+  niuchaczctl status
+  niuchaczctl workers
+  niuchaczctl workers list
+  niuchaczctl workmgr
+  niuchaczctl telemetry
+  niuchaczctl telemetry list
+  niuchaczctl telemetry get <list|key>
+  niuchaczctl telemetry watch <list|key>
 
 Options:
   -h, --help  Show this help
 
 Environment:
-  NIUCHACZ_CONTROL_SOCKET  Override the control Unix socket path
+  NIUCHACZ_CONTROL_SOCKET    Override the control Unix socket path
+  NIUCHACZ_TELEMETRY_SOCKET  Override the telemetry Unix socket path
+
+Dependencies:
+  jq                          Required for telemetry list/get/watch filtering
 EOF
+}
+
+unix_client_available() {
+    command -v socat >/dev/null 2>&1 || command -v nc >/dev/null 2>&1
+}
+
+send_unix_command() {
+    local socket_path="$1"
+    local command="$2"
+
+    if [[ ! -S "$socket_path" ]]; then
+        printf 'Niuchacz socket unavailable: %s\n' "$socket_path" >&2
+        return 3
+    fi
+
+    if command -v socat >/dev/null 2>&1; then
+        if command -v timeout >/dev/null 2>&1; then
+            printf '%s\n' "$command" | timeout 3 socat -T 3 - "UNIX-CONNECT:${socket_path}" 2>/dev/null
+        else
+            printf '%s\n' "$command" | socat -T 3 - "UNIX-CONNECT:${socket_path}" 2>/dev/null
+        fi
+    elif command -v nc >/dev/null 2>&1; then
+        if command -v timeout >/dev/null 2>&1; then
+            printf '%s\n' "$command" | timeout 3 nc -w 3 -U "$socket_path" 2>/dev/null
+        else
+            printf '%s\n' "$command" | nc -w 3 -U "$socket_path" 2>/dev/null
+        fi
+    else
+        printf 'Missing Unix-socket client: install socat or nc (netcat)\n' >&2
+        return 1
+    fi
+}
+
+send_control() {
+    local command="$1"
+    local response
+
+    response="$(send_unix_command "$CONTROL_SOCKET" "$command")" || return $? 
+    if [[ -z "$response" ]]; then
+        printf 'Niuchacz daemon returned an empty response\n' >&2
+        return 5
+    fi
+
+    printf '%s\n' "$response"
+
+    if [[ "$response" == OK$'\n'* ]]; then
+        return 0
+    fi
+
+    return 1
+}
+
+fetch_telemetry() {
+    send_unix_command "$TELEMETRY_SOCKET" "snapshot"
+}
+
+require_jq() {
+    if ! command -v jq >/dev/null 2>&1; then
+        printf 'Missing JSON parser: install jq\n' >&2
+        return 1
+    fi
+}
+
+telemetry_list() {
+    local telemetry
+    telemetry="$(fetch_telemetry)" || return $?
+
+    require_jq || return $?
+
+    jq -e -r '.metrics[] | "\(.list) \(.entries | length) entries"' <<<"$telemetry" >/dev/null 2>&1 || {
+        printf 'Invalid telemetry JSON or missing metrics list\n' >&2
+        return 5
+    }
+
+    jq -r '.metrics[] | "\(.list) \(.entries | length) entries"' <<<"$telemetry"
+}
+
+telemetry_get() {
+    local target="$1"
+    local telemetry
+    local output
+
+    telemetry="$(fetch_telemetry)" || return $?
+    require_jq || return $?
+
+    output="$(jq -r --arg target "$target" '
+        .metrics[] as $list
+        | if $list.list == $target then
+              $list.entries[] | "\(.key)=\(.value)"
+          elif ($list.entries | map(.key) | index($target)) != null then
+              $list.entries[] | select(.key == $target) | "\(.key)=\(.value)"
+          else
+              empty
+          end
+    ' <<<"$telemetry" 2>/dev/null)" || {
+        printf 'Invalid telemetry JSON\n' >&2
+        return 5
+    }
+
+    if [[ -z "$output" ]]; then
+        printf 'Telemetry resource not found: %s\n' "$target" >&2
+        return 3
+    fi
+
+    printf '%s\n' "$output"
+}
+
+telemetry_watch() {
+    local target="${1:-}"
+
+    while true; do
+        if [[ -t 1 ]]; then
+            clear
+        fi
+
+        if [[ -n "$target" ]]; then
+            telemetry_get "$target" || return $?
+        else
+            fetch_telemetry
+        fi
+
+        sleep 1
+    done
 }
 
 if [[ $# -eq 1 && ( $1 == "-h" || $1 == "--help" ) ]]; then
@@ -21,55 +158,75 @@ if [[ $# -eq 1 && ( $1 == "-h" || $1 == "--help" ) ]]; then
     exit 0
 fi
 
-if [[ $# -ne 1 || $1 != "ping" ]]; then
+if [[ $# -eq 0 ]]; then
     usage
     exit 2
 fi
 
-if [[ ! -S "$CONTROL_SOCKET" ]]; then
-    printf 'niuchacz control socket unavailable: %s\n' "$CONTROL_SOCKET" >&2
-    exit 3
-fi
+case "$1" in
+    ping|status|workmgr)
+        if [[ $# -ne 1 ]]; then
+            usage
+            exit 2
+        fi
+        send_control "$1"
+        exit $? 
+        ;;
+    workers)
+        if [[ $# -gt 2 ]]; then
+            usage
+            exit 2
+        fi
+        if [[ $# -eq 1 ]]; then
+            send_control "workers"
+            exit $? 
+        fi
+        if [[ $2 == "list" ]]; then
+            send_control "workers"
+            exit $? 
+        fi
+        usage
+        exit 2
+        ;;
+    telemetry)
+        if [[ $# -eq 1 ]]; then
+            fetch_telemetry
+            exit $? 
+        fi
 
-response=""
-if command -v socat >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-        response="$(printf 'ping\n' | timeout 3 socat -T 3 - "UNIX-CONNECT:${CONTROL_SOCKET}" 2>/dev/null)" || {
-            printf 'niuchacz daemon did not answer ping\n' >&2
-            exit 3
-        }
-    else
-        response="$(printf 'ping\n' | socat -T 3 - "UNIX-CONNECT:${CONTROL_SOCKET}" 2>/dev/null)" || {
-            printf 'niuchacz daemon did not answer ping\n' >&2
-            exit 3
-        }
-    fi
-elif command -v nc >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-        response="$(printf 'ping\n' | timeout 3 nc -w 3 -U "$CONTROL_SOCKET" 2>/dev/null)" || {
-            printf 'niuchacz daemon did not answer ping\n' >&2
-            exit 3
-        }
-    else
-        response="$(printf 'ping\n' | nc -w 3 -U "$CONTROL_SOCKET" 2>/dev/null)" || {
-            printf 'niuchacz daemon did not answer ping\n' >&2
-            exit 3
-        }
-    fi
-else
-    printf 'missing Unix-socket client: install socat or nc (netcat)\n' >&2
-    exit 1
-fi
-
-if [[ -z "$response" ]]; then
-    printf 'niuchacz daemon returned an empty response\n' >&2
-    exit 5
-fi
-
-printf '%s\n' "$response"
-
-if [[ "$response" == *PONG* ]]; then
-    exit 0
-fi
-
-exit 1
+        case "${2:-}" in
+            list)
+                if [[ $# -ne 2 ]]; then
+                    usage
+                    exit 2
+                fi
+                telemetry_list
+                exit $? 
+                ;;
+            get)
+                if [[ $# -ne 3 ]]; then
+                    usage
+                    exit 2
+                fi
+                telemetry_get "$3"
+                exit $? 
+                ;;
+            watch)
+                if [[ $# -gt 3 ]]; then
+                    usage
+                    exit 2
+                fi
+                telemetry_watch "${3:-}"
+                exit $?
+                ;;
+            *)
+                usage
+                exit 2
+                ;;
+        esac
+        ;;
+    *)
+        usage
+        exit 2
+        ;;
+esac

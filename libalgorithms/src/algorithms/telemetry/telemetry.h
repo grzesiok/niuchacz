@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 
 /*
  * Public telemetry handles. The entry structure is defined here so consumers
@@ -24,7 +25,7 @@ typedef enum {
 
 typedef struct telemetry_entry_t {
     telemetry_behavior_t flags;
-    uint64_t value;
+    atomic_uint_fast64_t value;
 } telemetry_entry_t;
 
 /* Blueprint structure used for safe, non-repetitive telemetry bulk array initializations */

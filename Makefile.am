@@ -38,9 +38,9 @@ niuchacz_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS)
 TESTS = test_control.out test_psmgr.out test_workmgr.out test_no_op.out
 check_PROGRAMS = test_control.out test_psmgr.out test_workmgr.out test_no_op.out
 
-test_control_out_SOURCES = src/tests/test_control.c src/control/control.c
+test_control_out_SOURCES = src/tests/test_control.c src/control/control.c src/psmgr/psmgr.c src/workmgr/workmgr.c src/workmgr/work/no_op.c
 test_control_out_CFLAGS = $(AM_CFLAGS) $(CHECK_CFLAGS)
-test_control_out_LDADD = $(SYSTEM_LIBS) $(CHECK_LIBS)
+test_control_out_LDADD = $(LOCAL_LIBS) $(SYSTEM_LIBS) $(CHECK_LIBS)
 
 test_psmgr_out_SOURCES = src/tests/test_psmgr.c src/psmgr/psmgr.c
 test_psmgr_out_CFLAGS = $(AM_CFLAGS) $(CHECK_CFLAGS)

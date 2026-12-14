@@ -36,5 +36,6 @@ void queue_producer_free(queue_t *pqueue);
  */
 int queue_read(queue_t *pqueue, void **pbuf, const struct timespec *timeout);
 int queue_write(queue_t *pqueue, const void *pbuf, size_t nBytes, const struct timespec *timeout);
+void queue_shutdown(queue_t *pqueue);
 
 #endif /* _LIBALGORITHMS_ALGORITHMS_QUEUE_H */
